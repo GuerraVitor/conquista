@@ -4,10 +4,17 @@ import type { Link, MapData, Territory } from './types';
 const FILL_ALPHA = 0.5;
 const FILL_ALPHA_HOVER = 0.72;
 const NEUTRAL = 0xbbbbbb;
-const MIN_ZOOM = 0.2;
-const MAX_ZOOM = 8;
-/** Abaixo deste zoom os nomes somem (só ficam os exércitos). */
-const NAMES_MIN_ZOOM = 0.55;
+/** Limites de zoom, relativos ao enquadramento inicial do mapa. */
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 24;
+/** Os nomes aparecem quando um território "médio" ocupa ao menos isto na tela (px). */
+const NAMES_MIN_PX = 80;
+
+function ringArea(r: number[]): number {
+  let s = 0;
+  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) s += (r[j] + r[i]) * (r[j + 1] - r[i + 1]);
+  return Math.abs(s / 2);
+}
 
 export interface ClickInfo {
   shift: boolean;
@@ -23,6 +30,13 @@ export interface Highlight {
   selected: number | null;
   targets: number[];
   targetColor: number;
+}
+
+interface ReliefManifest {
+  width: number;
+  height: number;
+  world: string;
+  tiles: { file: string; x: number; y: number; w: number; h: number }[];
 }
 
 function loadImage(url: string): Promise<HTMLImageElement> {
@@ -45,8 +59,8 @@ interface Badge {
   dice: Text;
 }
 
-/** Cores dos continentes na camada de bônus. */
-const GROUP_COLORS = [0xffb300, 0x00e5ff, 0xff4081, 0x76ff03, 0xd500f9, 0xff6d00, 0x2979ff, 0xffffff];
+/** Cores dos grupos na camada de bônus. */
+const GROUP_COLORS = [0xffb300, 0x00e5ff, 0xff4081, 0x76ff03, 0xd500f9, 0xff6d00, 0x2979ff, 0xffffff, 0xffee58];
 
 export interface GroupBonus {
   id: string;
@@ -57,6 +71,16 @@ export interface GroupBonus {
 export class MapView {
   private app = new Application();
   private world = new Container();
+  /** Relevo: visão geral + blocos em alta resolução carregados sob demanda. */
+  private relief = new Container();
+  /** Camada escura sobre o que fica fora do recorte. */
+  private reliefMask = new Graphics();
+  private reliefBase = new Sprite();
+  private tiles = new Map<string, Sprite>();
+  private manifest!: ReliefManifest;
+  private reliefDir = '';
+  /** Tudo o que depende do mapa atual (recriado a cada setMap). */
+  private content = new Container();
   private fills = new Map<number, Graphics>();
   private badges = new Map<number, Badge>();
   private highlightG = new Graphics();
@@ -65,48 +89,119 @@ export class MapView {
   private overlayLabelLayer = new Container();
   private overlayLabels: Container[] = [];
   private overlayOn = false;
-  private map!: MapData;
+  private map: MapData | null = null;
   private dragged = false;
+  /** Pixels do mapa por pixel de tela no enquadramento inicial (base das espessuras). */
+  private unit = 1;
+  private fitScale = 1;
+  private avgTerritoryPx = 100;
+  private interactive = true;
+  /** Espaço (px) reservado à direita ao enquadrar (ex.: tela de nova partida). */
+  private insetRight = 0;
 
   constructor(private host: HTMLElement, private events: MapViewEvents = {}) {}
 
-  async load(map: MapData, reliefUrl: string) {
-    this.map = map;
+  /** Inicializa o canvas e o relevo (uma vez). */
+  async init(reliefDir: string) {
+    this.reliefDir = reliefDir;
+    this.manifest = await (await fetch(`${reliefDir}relief.json`)).json();
     const [img] = await Promise.all([
-      loadImage(reliefUrl),
+      loadImage(`${reliefDir}${this.manifest.world}`),
       this.app.init({ resizeTo: this.host, background: 0x0a1626, antialias: true, autoDensity: true, resolution: window.devicePixelRatio }),
     ]);
     this.host.appendChild(this.app.canvas);
     this.app.stage.addChild(this.world);
+    this.reliefBase.texture = Texture.from(img);
+    this.reliefBase.width = this.manifest.width;
+    this.reliefBase.height = this.manifest.height;
+    this.relief.addChild(this.reliefBase);
+    this.world.addChild(this.relief, this.reliefMask, this.content);
+    this.setupPanZoom();
+    this.app.resize();
+  }
 
-    const relief = new Sprite(Texture.from(img));
-    relief.width = map.width;
-    relief.height = map.height;
-    this.world.addChild(relief);
+  /** Troca o mapa exibido. Com `interactive` falso, serve só de pré-visualização. */
+  setMap(map: MapData, interactive = true, insetRight = 0) {
+    this.map = map;
+    this.interactive = interactive;
+    this.insetRight = insetRight;
+    for (const c of this.content.removeChildren()) c.destroy({ children: true });
+    this.fills.clear();
+    this.badges.clear();
+    this.highlightG = new Graphics();
+    this.badgeLayer = new Container();
+    this.overlay = new Container();
+    this.overlayLabelLayer = new Container();
+    this.overlayLabels = [];
+
+    const [x0, y0, x1, y1] = this.bounds();
+    const w = Math.max(200, (this.host.clientWidth || 1600) - insetRight), h = this.host.clientHeight || 900;
+    this.fitScale = Math.min(w / (x1 - x0), h / (y1 - y0)) * 0.98;
+    this.unit = Math.max(0.35, 1 / this.fitScale) / 2.4;
+    const area = map.territories.reduce((s, t) => s + t.polys.reduce((a, p) => a + ringArea(p.outer), 0), 0);
+    this.avgTerritoryPx = Math.sqrt(area / Math.max(1, map.territories.length));
+
+    // Fora do recorte o mundo fica escurecido.
+    const wide = (x1 - x0) > map.width * 0.9;
+    this.reliefMask.clear();
+    if (!wide) {
+      this.reliefMask.rect(0, 0, map.width, map.height).fill({ color: 0x050b15, alpha: 0.6 });
+      for (const t of map.territories) for (const p of t.polys) this.reliefMask.poly(p.outer).cut();
+    }
+    void this.loadTiles();
 
     const routes = new Graphics();
     for (const l of map.links) if (l.type === 'sea') this.drawRoute(routes, l);
-    this.world.addChild(routes);
+    this.content.addChild(routes);
 
-    for (const t of map.territories) this.world.addChild(this.makeTerritory(t));
+    for (const t of map.territories) this.content.addChild(this.makeTerritory(t));
 
     const borders = new Graphics();
-    for (const t of map.territories) {
-      for (const p of t.polys) {
-        borders.poly(p.outer).stroke({ width: 1.2, color: 0x111111, alpha: 0.9 });
-        for (const h of p.holes) borders.poly(h).stroke({ width: 1.2, color: 0x111111, alpha: 0.9 });
+    if (map.borders) {
+      for (const line of map.borders) polyline(borders, line);
+    } else {
+      for (const t of map.territories) for (const p of t.polys) { borders.poly(p.outer); for (const hole of p.holes) borders.poly(hole); }
+    }
+    borders.stroke({ width: 1.2 * this.unit, color: 0x111111, alpha: 0.9 });
+    this.overlay.visible = this.overlayOn;
+    this.overlay.eventMode = 'none';
+    this.overlayLabelLayer.visible = this.overlayOn;
+    this.overlayLabelLayer.eventMode = 'none';
+    this.badgeLayer.visible = interactive;
+    this.content.addChild(borders, this.overlay, this.highlightG, this.badgeLayer, this.overlayLabelLayer);
+    for (const t of map.territories) this.makeBadge(t);
+    this.fitToScreen();
+  }
+
+  private bounds(): [number, number, number, number] {
+    const m = this.map!;
+    return m.bounds ?? [0, 0, m.width, m.height];
+  }
+
+  /** Carrega os blocos de relevo em alta resolução que cruzam o recorte (se ele for pequeno). */
+  private async loadTiles() {
+    const [x0, y0, x1, y1] = this.bounds();
+    const small = (x1 - x0) * (y1 - y0) < this.manifest.width * this.manifest.height * 0.5;
+    for (const t of this.manifest.tiles) {
+      const hit = small && t.x < x1 && t.x + t.w > x0 && t.y < y1 && t.y + t.h > y0;
+      const cur = this.tiles.get(t.file);
+      if (cur) { cur.visible = hit; continue; }
+      if (!hit) continue;
+      try {
+        const img = await loadImage(`${this.reliefDir}${t.file}`);
+        if (this.tiles.has(t.file)) continue;
+        const s = new Sprite(Texture.from(img));
+        s.position.set(t.x, t.y);
+        s.width = t.w;
+        s.height = t.h;
+        this.relief.addChild(s);
+        this.tiles.set(t.file, s);
+        const [a0, b0, a1, b1] = this.bounds();
+        s.visible = (a1 - a0) * (b1 - b0) < this.manifest.width * this.manifest.height * 0.5 && t.x < a1 && t.x + t.w > a0 && t.y < b1 && t.y + t.h > b0;
+      } catch {
+        // Sem o bloco, fica a visão geral.
       }
     }
-    this.overlay.visible = false;
-    this.overlay.eventMode = 'none';
-    this.overlayLabelLayer.visible = false;
-    this.overlayLabelLayer.eventMode = 'none';
-    this.world.addChild(borders, this.overlay, this.highlightG, this.badgeLayer, this.overlayLabelLayer);
-    for (const t of map.territories) this.makeBadge(t);
-
-    this.setupPanZoom();
-    this.app.resize();
-    this.fitToScreen();
   }
 
   // ---- Estilo por território -------------------------------------------------
@@ -132,18 +227,21 @@ export class MapView {
 
   // ---- Camada de bônus -----------------------------------------------------
 
-  /** Constrói a camada com o contorno de cada continente e o valor do bônus. */
+  /** Constrói a camada com o contorno de cada grupo e o valor do bônus. */
   setGroupBonuses(groups: GroupBonus[]) {
+    if (!this.map) return;
     this.overlay.removeChildren();
     this.overlayLabelLayer.removeChildren();
     this.overlayLabels = [];
     groups.forEach((g, i) => {
       const color = GROUP_COLORS[i % GROUP_COLORS.length];
-      const data = this.map.groups.find((x) => x.id === g.id);
+      const data = this.map!.groups.find((x) => x.id === g.id);
       if (!data) return;
       const line = new Graphics();
-      for (const ring of data.outline) line.poly(ring).stroke({ width: 7, color: 0x000000, alpha: 0.55 });
-      for (const ring of data.outline) line.poly(ring).stroke({ width: 4, color });
+      for (const l of data.outline) polyline(line, l);
+      line.stroke({ width: 7 * this.unit, color: 0x000000, alpha: 0.55 });
+      for (const l of data.outline) polyline(line, l);
+      line.stroke({ width: 4 * this.unit, color });
       this.overlay.addChild(line);
 
       // O rótulo fica numa camada acima dos marcadores e um pouco acima do
@@ -180,17 +278,18 @@ export class MapView {
   }
 
   private outline(id: number, color: number, width: number) {
-    for (const p of this.map.territories[id].polys) this.highlightG.poly(p.outer).stroke({ width, color });
+    for (const p of this.map!.territories[id].polys) this.highlightG.poly(p.outer).stroke({ width: width * this.unit, color });
   }
 
   /** Pequena animação de "pulso" num território (ex.: após batalha). */
   pulse(id: number) {
-    const b = this.badges.get(id)!;
+    const b = this.badges.get(id);
+    if (!b) return;
     const start = performance.now();
     const base = b.root.scale.x;
     const tick = () => {
       const k = (performance.now() - start) / 350;
-      if (k >= 1) { this.updateBadgeScale(); this.app.ticker.remove(tick); return; }
+      if (k >= 1 || b.root.destroyed) { if (!b.root.destroyed) this.updateBadgeScale(); this.app.ticker.remove(tick); return; }
       b.root.scale.set(base * (1 + 0.5 * Math.sin(k * Math.PI)));
     };
     this.app.ticker.add(tick);
@@ -206,13 +305,15 @@ export class MapView {
     }
     g.tint = NEUTRAL;
     g.alpha = FILL_ALPHA;
-    g.eventMode = 'static';
-    g.cursor = 'pointer';
-    g.on('pointerover', () => { g.alpha = FILL_ALPHA_HOVER; this.events.onHover?.(t.id); });
-    g.on('pointerout', () => { g.alpha = FILL_ALPHA; this.events.onHover?.(null); });
-    g.on('pointertap', (e: FederatedPointerEvent) => {
-      if (!this.dragged) this.events.onTerritoryClick?.(t.id, { shift: e.shiftKey });
-    });
+    if (this.interactive) {
+      g.eventMode = 'static';
+      g.cursor = 'pointer';
+      g.on('pointerover', () => { g.alpha = FILL_ALPHA_HOVER; this.events.onHover?.(t.id); });
+      g.on('pointerout', () => { g.alpha = FILL_ALPHA; this.events.onHover?.(null); });
+      g.on('pointertap', (e: FederatedPointerEvent) => {
+        if (!this.dragged) this.events.onTerritoryClick?.(t.id, { shift: e.shiftKey });
+      });
+    }
     this.fills.set(t.id, g);
     return g;
   }
@@ -269,7 +370,7 @@ export class MapView {
   /** Mantém os marcadores com tamanho constante na tela, independente do zoom. */
   private updateBadgeScale() {
     const s = this.world.scale.x;
-    const showNames = s >= NAMES_MIN_ZOOM;
+    const showNames = this.avgTerritoryPx * s >= NAMES_MIN_PX;
     for (const b of this.badges.values()) {
       b.root.scale.set(1 / s);
       b.name.visible = showNames;
@@ -286,14 +387,16 @@ export class MapView {
   private drawRoute(g: Graphics, l: Link) {
     if (!l.pts) return;
     const [[x1, y1], [x2, y2]] = l.pts;
+    const W = this.map!.width;
+    const dash = 12 * this.unit, gap = 8 * this.unit;
     if (l.wrap) {
       const leftFirst = x1 < x2;
-      dashed(g, x1, y1, leftFirst ? 0 : this.map.width, (y1 + y2) / 2);
-      dashed(g, x2, y2, leftFirst ? this.map.width : 0, (y1 + y2) / 2);
+      dashed(g, x1, y1, leftFirst ? 0 : W, (y1 + y2) / 2, dash, gap);
+      dashed(g, x2, y2, leftFirst ? W : 0, (y1 + y2) / 2, dash, gap);
     } else {
-      dashed(g, x1, y1, x2, y2);
+      dashed(g, x1, y1, x2, y2, dash, gap);
     }
-    g.stroke({ width: 3.5, color: 0xffffff, alpha: 0.9 });
+    g.stroke({ width: 3.5 * this.unit, color: 0xffffff, alpha: 0.9 });
   }
 
   // ---- Pan / zoom ------------------------------------------------------------
@@ -329,7 +432,7 @@ export class MapView {
       ev.preventDefault();
       const factor = Math.exp(-ev.deltaY * 0.0015);
       const old = this.world.scale.x;
-      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, old * factor));
+      const next = Math.min(this.fitScale * MAX_ZOOM, Math.max(this.fitScale * MIN_ZOOM, old * factor));
       const rect = this.app.canvas.getBoundingClientRect();
       const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
       this.world.x = mx - ((mx - this.world.x) * next) / old;
@@ -341,23 +444,33 @@ export class MapView {
 
   /** Posição na tela (px CSS) do marcador de um território. */
   territoryScreenPos(id: number): [number, number] {
-    const [x, y] = this.map.territories[id].label;
+    const [x, y] = this.map!.territories[id].label;
     const s = this.world.scale.x;
     return [this.world.x + x * s, this.world.y + y * s];
   }
 
   fitToScreen() {
-    const width = this.host.clientWidth;
+    if (!this.map) return;
+    const [x0, y0, x1, y1] = this.bounds();
+    const width = Math.max(200, this.host.clientWidth - this.insetRight);
     const height = this.host.clientHeight;
-    const s = Math.min(width / this.map.width, height / this.map.height) * 0.98;
+    const s = Math.min(width / (x1 - x0), height / (y1 - y0)) * 0.98;
+    this.fitScale = s;
     this.world.scale.set(s);
-    this.world.x = (width - this.map.width * s) / 2;
-    this.world.y = (height - this.map.height * s) / 2;
+    this.world.x = (width - (x1 - x0) * s) / 2 - x0 * s;
+    this.world.y = (height - (y1 - y0) * s) / 2 - y0 * s;
     this.updateBadgeScale();
   }
 }
 
-function dashed(g: Graphics, x1: number, y1: number, x2: number, y2: number, dash = 12, gap = 8) {
+/** Linha aberta a partir de coordenadas achatadas [x0, y0, x1, y1, ...]. */
+function polyline(g: Graphics, pts: number[]) {
+  if (pts.length < 4) return;
+  g.moveTo(pts[0], pts[1]);
+  for (let i = 2; i < pts.length; i += 2) g.lineTo(pts[i], pts[i + 1]);
+}
+
+function dashed(g: Graphics, x1: number, y1: number, x2: number, y2: number, dash: number, gap: number) {
   const len = Math.hypot(x2 - x1, y2 - y1);
   if (len === 0) return;
   const ux = (x2 - x1) / len, uy = (y2 - y1) / len;

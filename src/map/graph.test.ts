@@ -1,11 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import type { Atlas } from './atlas';
+import { generateMap } from './generate';
 import { buildAdjacency, isConnected } from './graph';
-import type { MapData } from './types';
 
-const world: MapData = JSON.parse(readFileSync('public/maps/world.json', 'utf8'));
+const atlas = JSON.parse(readFileSync('public/maps/atlas.json', 'utf8')) as Atlas;
+const world = generateMap(atlas, { scope: { kind: 'world' }, size: 'huge' });
 
-describe('mapa do mundo gerado', () => {
+describe('mapa do mundo gerado (enorme)', () => {
   it('tem todos os territórios conectados', () => {
     expect(isConnected(world)).toBe(true);
   });
@@ -28,11 +30,17 @@ describe('mapa do mundo gerado', () => {
     }
   });
 
+  it('tem nomes únicos', () => {
+    const names = world.territories.map((t) => t.name);
+    expect(new Set(names).size).toBe(names.length);
+  });
+
   it('tem rotas marítimas clássicas', () => {
     const adj = buildAdjacency(world);
     const id = (name: string) => world.territories.find((t) => t.name === name)!.id;
     const linked = (a: string, b: string) => adj[id(a)].some((n) => n.id === id(b));
-    expect(linked('Alasca', 'Rússia')).toBe(true);
-    expect(linked('Espanha', 'Argélia')).toBe(true);
+    expect(linked('Alasca', 'Sibéria')).toBe(true);
+    expect(linked('Espanha', 'Marrocos')).toBe(true);
+    expect(linked('Reino Unido', 'França')).toBe(true);
   });
 });

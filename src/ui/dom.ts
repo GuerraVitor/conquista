@@ -12,6 +12,7 @@ export function esc(text: string): string {
 export function showModal(html: string): HTMLElement {
   const m = $('modal');
   m.innerHTML = `<div class="card">${html}</div>`;
+  m.className = '';
   m.hidden = false;
   return m;
 }

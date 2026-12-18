@@ -1,10 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { applyAction, attackTargets, fortifyTargets, movableFrom, newGame, reinforcementsFor, resolveCombat, territoriesOf, type PlayerSetup } from './engine';
 import { nextInt, type RngHolder } from './rng';
-import { toGameMap } from './rules';
 import { IllegalAction, type Action, type GameMap, type GameState } from './types';
-import type { MapData } from '../map/types';
+import { testMap } from '../test/maps';
 
 // Mapa de teste: 0 - 1 - 2 - 3 em linha; grupo A = {0,1}, grupo B = {2,3}.
 const line: GameMap = {
@@ -152,7 +150,7 @@ describe('remanejamento', () => {
 
 // ---- Simulação: partidas aleatórias no mapa-múndi, checando invariantes ----
 
-const world = toGameMap(JSON.parse(readFileSync('public/maps/world.json', 'utf8')) as MapData);
+const world = testMap();
 
 function randomAction(s: GameState, map: GameMap, r: RngHolder): Action {
   const mine = territoriesOf(s, s.current);

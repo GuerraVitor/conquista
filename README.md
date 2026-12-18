@@ -4,9 +4,13 @@ Jogo de estratégia por turnos no navegador: conquiste territórios num mapa do 
 
 ## Como jogar
 
+**Mapa**: na tela de nova partida, escolha o recorte e o tamanho (o mapa ao fundo mostra a pré-visualização):
+- **Recorte**: mundo inteiro, alguns continentes, alguns países, ou um país dividido por estados (dá para escolher só algumas regiões dele, como Nordeste + Sudeste).
+- **Tamanho**: pequeno (~24 territórios), médio (~48), grande (~72) ou enorme (~100). O tamanho não depende do número de jogadores: países grandes são divididos por estados quando sobram territórios, e países pequenos são agrupados quando faltam.
+
 De 2 a 10 participantes, humanos (no mesmo computador) ou bots. Cada turno tem três fases:
 
-1. **Reforço**: você recebe metade dos seus territórios em exércitos (mínimo 3), mais o bônus de cada continente que dominar por inteiro. Clique nos seus territórios para posicioná-los (<kbd>Shift</kbd>+clique põe todos).
+1. **Reforço**: você recebe metade dos seus territórios em exércitos (mínimo 3), mais o bônus de cada continente (ou região, nos recortes) que dominar por inteiro. Clique nos seus territórios para posicioná-los (<kbd>Shift</kbd>+clique põe todos).
 2. **Ataque**: selecione um território seu com 2 ou mais exércitos e clique num vizinho inimigo. O ataque usa até 3 dados e a defesa até 2; os maiores são comparados e o empate é da defesa. <kbd>Shift</kbd>+clique ataca até conquistar.
 3. **Remanejamento**: mova exércitos entre territórios vizinhos seus. Cada exército só se move uma vez por turno.
 
@@ -16,7 +20,7 @@ De 2 a 10 participantes, humanos (no mesmo computador) ou bots. Cada turno tem t
 
 **Vitória**:
 - **Objetivo secreto** (padrão): cada jogador recebe um objetivo sorteado, como dominar dois continentes (às vezes mais um à escolha), dominar uma porcentagem do mapa ou eliminar um adversário. Se outra pessoa eliminar o seu alvo, você passa a ter de dominar metade do mapa. Ganha quem cumprir o objetivo primeiro, no próprio turno.
-- **Conquistar o mundo**: vence quem dominar todos os territórios.
+- **Conquistar tudo**: vence quem dominar todos os territórios.
 
 Com um só humano, o objetivo fica sempre visível no painel. Com vários, cada um vê o seu pelo botão "Meu objetivo" na própria vez. A partida fica salva no navegador.
 
@@ -33,26 +37,30 @@ npm run build      # gera dist/ (GitHub Pages)
 
 ## Mapas
 
-Os mapas ficam prontos em `public/maps/` e já estão no repositório. Para gerá-los de novo:
+Os dados ficam prontos em `public/maps/` e já estão no repositório: o **atlas** (`atlas.json`, ~4.500 estados/províncias do mundo já projetados) e o **relevo** (`relief/`, visão geral + blocos em alta resolução). Os mapas jogáveis são gerados no navegador a partir do atlas, em menos de meio segundo. Para refazer os dados:
 
 ```bash
-npm run maps:fetch    # baixa o Natural Earth para data/raw/ (~260 MB, fora do git)
-npm run maps:relief   # relevo + vegetação reprojetados -> public/maps/relief.webp
-npm run maps:build    # territórios -> public/maps/world.json (alvo padrão: 48)
-node scripts/build-world.mjs 60   # outro número de territórios
+npm run maps:fetch    # baixa o Natural Earth para data/raw/ (~300 MB, fora do git)
+npm run maps:relief   # relevo + vegetação reprojetados -> public/maps/relief/
+npm run maps:build    # estados/províncias -> public/maps/atlas.json
 ```
 
-Como o mapa é montado (`scripts/build-world.mjs`):
-1. Os países do Natural Earth são divididos em partes (ilhas, exclaves); ilhotas são descartadas.
-2. As fronteiras terrestres saem da topologia, e as distâncias marítimas são medidas entre as bordas.
-3. Cada continente recebe uma cota de territórios proporcional a √(área × nº de países).
-4. O menor território do continente mais acima da cota é fundido ao vizinho mais adequado (mesmo país, depois mesma sub-região, depois por terra) até atingir o alvo.
-5. Costas a até 500 km viram rotas marítimas, e o grafo é sempre conexo.
+O atlas (`scripts/build-atlas.mjs`) guarda, para cada estado/província: país, continente (a Rússia a leste dos Urais conta como Ásia; partes distantes como a Guiana Francesa usam o continente dos vizinhos), região do país, área, peso econômico (PIB do país repartido pela população das cidades), vizinhos por terra e os mais próximos por mar.
+
+O gerador (`src/map/generate.ts`) monta um mapa para qualquer recorte e tamanho:
+1. Ilhas e unidades minúsculas são absorvidas por um vizinho (de preferência do mesmo país).
+2. Dentro de cada país, os estados são agrupados em pedaços de área parecida.
+3. Depois, os países são agrupados entre si, preferindo a mesma sub-região e o mesmo continente, até chegar ao tamanho escolhido. Quem fica inteiro leva o nome do país; um pedaço de país leva o nome do maior estado (o maior pedaço fica com o nome do país).
+4. Os grupos de bônus são o nível mais amplo que dê de 3 a 9 grupos: continentes, sub-regiões, países ou regiões do país.
+5. Costas próximas viram rotas marítimas (o alcance diminui quando os territórios são pequenos), e o grafo é sempre conexo.
+6. Os polos econômicos são os territórios de maior peso econômico de cada grupo.
 
 Dados: [Natural Earth](https://www.naturalearthdata.com/) (domínio público).
 
 ## Estrutura
 
 - `scripts/`: pipeline de dados (Node)
-- `src/map/`: tipos do mapa, grafo de vizinhança e renderização (PixiJS)
+- `src/map/`: atlas, gerador de mapas, grafo de vizinhança e renderização (PixiJS)
+- `src/game/`: regras, objetivos e bots (sem nada de tela)
+- `src/ui/`: telas e painéis
 - `src/main.ts`: entrada da página

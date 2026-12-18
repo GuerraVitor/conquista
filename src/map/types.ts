@@ -1,4 +1,4 @@
-// Formato de public/maps/*.json, gerado por scripts/build-world.mjs.
+// Mapa jogável, gerado no navegador por src/map/generate.ts a partir do atlas.
 
 export interface Poly {
   /** Anel externo, coordenadas achatadas [x0, y0, x1, y1, ...] em pixels do mapa. */
@@ -33,7 +33,7 @@ export interface Group {
   id: string;
   name: string;
   territories: number[];
-  /** Anéis externos do contorno do grupo (camada de bônus). */
+  /** Linhas (abertas, achatadas) do contorno do grupo (camada de bônus). */
   outline: number[][];
   label: [number, number];
 }
@@ -42,7 +42,13 @@ export interface MapData {
   version: number;
   width: number;
   height: number;
+  /** Retângulo ocupado pelo recorte [x0, y0, x1, y1], com margem. */
+  bounds?: [number, number, number, number];
+  /** Como chamar os grupos de bônus: "continente" ou "região". */
+  groupNoun?: string;
   groups: Group[];
   territories: Territory[];
   links: Link[];
+  /** Fronteiras entre territórios e litoral, como linhas abertas achatadas. */
+  borders?: number[][];
 }

@@ -2,7 +2,8 @@
 // Equal Earth = área igual: os continentes aparecem com o tamanho real relativo.
 import { geoEqualEarth, geoPath } from 'd3-geo';
 
-export const MAP_WIDTH = 4096;
+/** Largura do sistema de coordenadas do atlas (px). */
+export const MAP_WIDTH = 8192;
 
 export function makeProjection(width = MAP_WIDTH) {
   const projection = geoEqualEarth().fitWidth(width, { type: 'Sphere' });

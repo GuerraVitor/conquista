@@ -11,6 +11,16 @@ const FILES = [
     url: 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_admin_0_countries.geojson',
   },
   {
+    // Estados/províncias de todos os países (base dos territórios)
+    name: 'ne_10m_admin_1_states_provinces.geojson',
+    url: 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_admin_1_states_provinces.geojson',
+  },
+  {
+    // Cidades com população (peso econômico de cada estado/província)
+    name: 'ne_10m_populated_places_simple.geojson',
+    url: 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_populated_places_simple.geojson',
+  },
+  {
     // Relevo sombreado + cobertura vegetal, 1:50m (equiretangular)
     name: 'NE1_50M_SR_W.zip',
     url: 'https://naciscdn.org/naturalearth/50m/raster/NE1_50M_SR_W.zip',

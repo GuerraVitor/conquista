@@ -8,6 +8,8 @@ export interface GameMap {
   /** Moedas por turno de cada território (0 = não é especial). */
   income: number[];
   groups: { id: string; name: string; territories: number[]; bonus: number }[];
+  /** Como chamar os grupos nos textos ("continente" ou "região"). */
+  groupNoun?: string;
 }
 
 export type PlayerKind = 'human' | 'bot';

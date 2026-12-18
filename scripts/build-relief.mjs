@@ -1,14 +1,17 @@
-// Reprojeta o raster Natural Earth (relevo + vegetação) de equiretangular
-// para Equal Earth e grava public/maps/relief.webp.
+// Reprojeta o raster Natural Earth (relevo + vegetação) de equiretangular para
+// Equal Earth. Gera:
+//   public/maps/relief/world.webp        visão geral (metade da resolução)
+//   public/maps/relief/t_<lin>_<col>.webp blocos em resolução cheia, para recortes
+//   public/maps/relief/relief.json        lista de blocos e posições
 import { fromFile } from 'geotiff';
-import { PNG } from 'pngjs';
-import { mkdir } from 'node:fs/promises';
 import sharp from 'sharp';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { makeProjection } from './lib/projection.mjs';
 
 const SRC = path.resolve('data/raw/NE1_50M_SR_W/NE1_50M_SR_W/NE1_50M_SR_W.tif');
-const OUT_DIR = path.resolve('public/maps');
+const OUT_DIR = path.resolve('public/maps/relief');
+const TILE = 2048;
 
 const tiff = await fromFile(SRC);
 const image = await tiff.getImage();
@@ -19,8 +22,7 @@ const src = await image.readRasters({ interleave: true }); // RGB intercalado
 
 const { projection, width, height } = makeProjection();
 console.log(`saída ${width}x${height}`);
-const png = new PNG({ width, height });
-const out = png.data;
+const out = Buffer.alloc(width * height * 4);
 
 // Leve ajuste de saturação/contraste para o visual "arcade".
 const SAT = 1.25;
@@ -30,13 +32,10 @@ for (let y = 0; y < height; y++) {
   for (let x = 0; x < width; x++) {
     const o = (y * width + x) * 4;
     const ll = projection.invert([x + 0.5, y + 0.5]);
-    if (!ll) { out[o + 3] = 0; continue; }
+    if (!ll) continue;
     // Rejeita pontos fora da elipse do mundo (invert não garante isso).
     const back = projection(ll);
-    if (!back || Math.abs(back[0] - x - 0.5) > 0.5 || Math.abs(back[1] - y - 0.5) > 0.5) {
-      out[o + 3] = 0;
-      continue;
-    }
+    if (!back || Math.abs(back[0] - x - 0.5) > 0.5 || Math.abs(back[1] - y - 0.5) > 0.5) continue;
     const fx = ((ll[0] + 180) / 360) * sw - 0.5;
     const fy = ((90 - ll[1]) / 180) * sh - 0.5;
     const x0 = Math.max(0, Math.min(sw - 1, Math.floor(fx)));
@@ -61,10 +60,22 @@ for (let y = 0; y < height; y++) {
     }
     out[o + 3] = 255;
   }
-  if (y % 250 === 0) console.log(`  linha ${y}/${height}`);
+  if (y % 500 === 0) console.log(`  linha ${y}/${height}`);
 }
 
 await mkdir(OUT_DIR, { recursive: true });
-// WebP com transparência: ~1 MB contra ~14 MB do PNG.
-await sharp(PNG.sync.write(png)).webp({ quality: 82 }).toFile(path.join(OUT_DIR, 'relief.webp'));
-console.log('ok public/maps/relief.webp');
+const raw = { raw: { width, height, channels: 4 } };
+const manifest = { width, height, world: 'world.webp', tiles: [] };
+
+await sharp(out, raw).resize(Math.round(width / 2)).webp({ quality: 82 }).toFile(path.join(OUT_DIR, 'world.webp'));
+for (let ty = 0; ty * TILE < height; ty++) {
+  for (let tx = 0; tx * TILE < width; tx++) {
+    const left = tx * TILE, top = ty * TILE;
+    const w = Math.min(TILE, width - left), h = Math.min(TILE, height - top);
+    const file = `t_${ty}_${tx}.webp`;
+    await sharp(out, raw).extract({ left, top, width: w, height: h }).webp({ quality: 80 }).toFile(path.join(OUT_DIR, file));
+    manifest.tiles.push({ file, x: left, y: top, w, h });
+  }
+}
+await writeFile(path.join(OUT_DIR, 'relief.json'), JSON.stringify(manifest, null, 1));
+console.log(`ok ${OUT_DIR}: visão geral + ${manifest.tiles.length} blocos`);

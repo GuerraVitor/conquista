@@ -65,6 +65,14 @@ kbd { font-size: 11px; padding: 1px 5px; border: 1px solid #ffffff55; border-rad
 #modal .hint { opacity: 0.7; font-size: 13px; }
 #modal .error { color: #ff8a80; min-height: 1em; margin: 6px 0 0; }
 #modal .center { text-align: center; font-size: 22px; margin: 6px 0 0; }
+/* Tela de nova partida: card à direita, deixando o mapa (pré-visualização) à vista. */
+#modal.side { place-items: center end; background: linear-gradient(90deg, #050b1500 30%, #050b15c0 70%); padding-right: 24px; }
+#modal .card.setup { width: 520px; max-width: 520px; }
+#modal .card.setup h3 { margin: 14px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; opacity: 0.75; }
+.checks { display: grid; grid-template-columns: repeat(2, 1fr); gap: 4px 12px; margin: 8px 0 4px; font-size: 14px; }
+.checks.scroll { max-height: 180px; overflow: auto; padding: 6px; background: #0a1626; border-radius: 8px; }
+#scope-controls input#cfilter, #scope-controls select { width: 100%; margin-top: 8px; }
+.big { font-size: 20px; color: #ffd54a; }
 .field { display: flex; align-items: center; gap: 10px; }
 .field input { width: 70px; }
 .field-row { display: flex; gap: 24px; flex-wrap: wrap; }

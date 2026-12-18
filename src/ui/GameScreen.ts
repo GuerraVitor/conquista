@@ -5,11 +5,12 @@ import { applyAction, attackTargets, dieSides, fortifyTargets, incomeFor, movabl
 import { RULES } from '../game/rules';
 import { describeObjective, objectiveProgress } from '../game/objectives';
 import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState } from '../game/types';
+import type { MapConfig } from '../map/generate';
 import type { MapView } from '../map/MapView';
 import type { MapData } from '../map/types';
 import { $, esc, hex, hideModal, showModal } from './dom';
 
-const SAVE_KEY = 'conquista.save.v1';
+const SAVE_KEY = 'conquista.save.v2';
 const FAST_KEY = 'conquista.fastBots';
 const OVERLAY_KEY = 'conquista.bonusOverlay';
 const ATTACK_COLOR = 0xff4d4d;
@@ -20,12 +21,18 @@ const BOT_DELAY: Record<Action['type'], number> = {
   place: 450, attack: 380, occupy: 250, endAttack: 300, fortify: 300, endTurn: 500, upgrade: 500,
 };
 
-export function loadSave(): GameState | null {
+/** Partida salva: a configuração do mapa (para gerá-lo de novo) e o estado. */
+export interface SavedGame {
+  config: MapConfig;
+  state: GameState;
+}
+
+export function loadSave(): SavedGame | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    const s = raw ? (JSON.parse(raw) as GameState) : null;
+    const s = raw ? (JSON.parse(raw) as SavedGame) : null;
     // Saves de versões antigas não são compatíveis.
-    return s && s.version === 2 ? s : null;
+    return s && s.config && s.state?.version === 2 ? s : null;
   } catch {
     return null;
   }
@@ -54,6 +61,7 @@ export class GameScreen {
   private destroyed = false;
 
   constructor(
+    private config: MapConfig,
     private map: MapData,
     private gm: GameMap,
     private view: MapView,
@@ -142,7 +150,7 @@ export class GameScreen {
     const def = dieSides(s.defLevel[t]);
     tip.innerHTML = `<strong>${esc(terr.name)}</strong><br>
       <span class="chip" style="background:${hex(owner.color)}"></span> ${esc(owner.name)} · ${s.armies[t]} exército(s)<br>
-      ${group ? `Continente: ${esc(group.name)} <b>(bônus +${group.bonus})</b><br>` : ''}
+      ${group ? `${this.noun(true)}: ${esc(group.name)} <b>(bônus +${group.bonus})</b><br>` : ''}
       ${terr.income > 0 ? `<span class="coin-text">◉ Polo econômico: +${terr.income} moeda(s)/turno</span><br>` : ''}
       Dados: ataque d${atk} · defesa d${def}<br>
       <small>${esc(terr.countries.slice(0, 4).join(', '))}${terr.countries.length > 4 ? '…' : ''}</small>`;
@@ -166,7 +174,7 @@ export class GameScreen {
       const { state, events } = applyAction(this.state, this.gm, action);
       this.state = state;
       if (state.phase === 'over') clearSave();
-      else localStorage.setItem(SAVE_KEY, JSON.stringify(state));
+      else localStorage.setItem(SAVE_KEY, JSON.stringify({ config: this.config, state } satisfies SavedGame));
       this.render();
       this.handleEvents(events);
       if (state.phase === 'occupy' && !this.isBotTurn()) this.askOccupy();
@@ -230,7 +238,7 @@ export class GameScreen {
           this.announceTurn();
           break;
         case 'won':
-          this.log(`🏆 ${pn(e.player)} venceu${e.reason === 'objective' ? ' cumprindo o objetivo' : ' conquistando o mundo'}!`);
+          this.log(`🏆 ${pn(e.player)} venceu${e.reason === 'objective' ? ' cumprindo o objetivo' : ' conquistando todos os territórios'}!`);
           break;
       }
     }
@@ -319,7 +327,7 @@ export class GameScreen {
   private showVictory() {
     const s = this.state;
     const w = s.players[s.winner!];
-    const how = s.winMode === 'objective' && w.objective ? `cumpriu o objetivo: <i>${esc(describeObjective(w.objective, this.gm, s.players))}</i>` : 'conquistou o mundo!';
+    const how = s.winMode === 'objective' && w.objective ? `cumpriu o objetivo: <i>${esc(describeObjective(w.objective, this.gm, s.players))}</i>` : 'conquistou todos os territórios!';
     const reveal = s.winMode === 'objective'
       ? `<h3>Objetivos</h3><ul class="reveal">${s.players.map((p) => `<li><span class="chip" style="background:${hex(p.color)}"></span> <b>${esc(p.name)}</b>: ${esc(describeObjective(p.objective, this.gm, s.players))}</li>`).join('')}</ul>`
       : '';
@@ -481,7 +489,7 @@ export class GameScreen {
       </li>`;
     }).join('');
     const bonuses = this.gm.groups.map((g) => `<li>${esc(g.name)} <b>+${g.bonus}</b> <small>(${g.territories.length})</small></li>`).join('');
-    $('players').innerHTML = `${objectiveBox}<h3>Jogadores</h3><ul class="plist">${rows}</ul><h3>Bônus por continente</h3><ul class="bonus">${bonuses}</ul>`;
+    $('players').innerHTML = `${objectiveBox}<h3>Jogadores</h3><ul class="plist">${rows}</ul><h3>Bônus por ${this.noun(false)}</h3><ul class="bonus">${bonuses}</ul>`;
   }
 
   private log(html: string) {
@@ -516,8 +524,15 @@ export class GameScreen {
     return this.state;
   }
 
+  /** "continente" ou "região" (com maiúscula se pedido). */
+  private noun(capital: boolean) {
+    const n = this.gm.groupNoun ?? 'continente';
+    return capital ? n[0].toUpperCase() + n.slice(1) : n;
+  }
+
   destroy() {
     this.destroyed = true;
+    $('tooltip').hidden = true;
     clearTimeout(this.botTimer);
     clearTimeout(this.flashTimer);
     window.removeEventListener('keydown', this.onKey);

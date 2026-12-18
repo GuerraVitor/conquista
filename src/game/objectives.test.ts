@@ -1,13 +1,12 @@
-import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import type { MapConfig } from '../map/generate';
+import { testMap } from '../test/maps';
 import { botAction } from './bot';
 import { applyAction, newGame, type PlayerSetup } from './engine';
 import { describeObjective, mapObjectives, objectiveMet } from './objectives';
-import { toGameMap } from './rules';
 import type { GameMap, GameState } from './types';
-import type { MapData } from '../map/types';
 
-const world = toGameMap(JSON.parse(readFileSync('public/maps/world.json', 'utf8')) as MapData);
+const world = testMap();
 const setups = (n: number, kind: 'human' | 'bot' = 'bot'): PlayerSetup[] =>
   Array.from({ length: n }, (_, i) => ({ name: `J${i}`, color: i, kind }));
 
@@ -98,14 +97,33 @@ describe('objetivos', () => {
 });
 
 describe('bots', () => {
-  function playOut(n: number, seed: number, winMode: 'objective' | 'domination') {
-    let s = newGame(world, setups(n), seed, { winMode }).state;
+  function playOut(n: number, seed: number, winMode: 'objective' | 'domination', map = world) {
+    let s = newGame(map, setups(n), seed, { winMode }).state;
     let actions = 0;
     while (s.phase !== 'over' && actions < 60000) {
-      s = applyAction(s, world, botAction(s, world)).state;
+      s = applyAction(s, map, botAction(s, map)).state;
       actions++;
     }
     return { s, actions };
+  }
+
+  const CROPS: [string, MapConfig, number][] = [
+    ['Brasil', { scope: { kind: 'regions', a3: 'BRA' }, size: 'medium' }, 4],
+    ['Europa grande', { scope: { kind: 'continents', ids: ['Europe'] }, size: 'large' }, 6],
+    ['Japão pequeno', { scope: { kind: 'regions', a3: 'JPN' }, size: 'small' }, 3],
+    ['Nordeste + Sudeste', { scope: { kind: 'regions', a3: 'BRA', regions: ['Nordeste', 'Sudeste'] }, size: 'medium' }, 2],
+  ];
+  for (const [label, config, n] of CROPS) {
+    it(`jogam até o fim no recorte ${label}`, () => {
+      const map = testMap(config);
+      const rounds: number[] = [];
+      for (let seed = 1; seed <= 4; seed++) {
+        const { s } = playOut(n, seed, 'objective', map);
+        expect(s.phase).toBe('over');
+        rounds.push(s.round);
+      }
+      console.log(`rodadas (${label}, ${map.territoryCount} terr., ${n} jog.):`, rounds.join(', '));
+    }, 60000);
   }
 
   it('jogam partidas inteiras até alguém vencer (objetivo)', () => {

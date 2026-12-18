@@ -9,8 +9,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "maps:fetch": "node scripts/fetch-data.mjs",
-    "maps:build": "node scripts/build-world.mjs",
-    "maps:relief": "node scripts/build-relief.mjs"
+    "maps:build": "node --max-old-space-size=8192 scripts/build-atlas.mjs",
+    "maps:relief": "node --max-old-space-size=8192 scripts/build-relief.mjs"
   },
   "dependencies": {
     "d3-geo": "^3.1.2",
@@ -27,6 +27,7 @@
     "pngjs": "^7.0.0",
     "sharp": "^0.35.6",
     "topojson-server": "^3.0.1",
+    "topojson-simplify": "^3.0.3",
     "typescript": "^7.1.2",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"

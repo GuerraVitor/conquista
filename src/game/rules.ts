@@ -53,6 +53,7 @@ export function toGameMap(map: MapData): GameMap {
     territoryCount: map.territories.length,
     adjacency,
     income: map.territories.map((t) => t.income ?? 0),
+    groupNoun: map.groupNoun ?? 'continente',
     groups: map.groups.map((g) => ({ id: g.id, name: g.name, territories: g.territories, bonus: groupBonus(g.territories, adjacency) })),
   };
 }

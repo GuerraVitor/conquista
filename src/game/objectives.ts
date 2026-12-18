@@ -105,7 +105,7 @@ export function objectiveProgress(s: GameState, map: GameMap, player: number): n
 }
 
 export function describeObjective(obj: Objective | null, map: GameMap, players: Player[]): string {
-  if (!obj) return 'Conquistar o mundo inteiro.';
+  if (!obj) return 'Conquistar todos os territórios.';
   const groupName = (id: string) => map.groups.find((g) => g.id === id)?.name ?? id;
   switch (obj.type) {
     case 'territories':
@@ -113,8 +113,10 @@ export function describeObjective(obj: Objective | null, map: GameMap, players: 
         ? `Dominar ${obj.count} territórios com pelo menos ${obj.minArmies} exércitos em cada.`
         : `Dominar ${obj.count} territórios.`;
     case 'groups': {
-      const names = obj.groups.map(groupName).join(' e ');
-      return obj.plusAny > 0 ? `Dominar ${names}, e mais ${obj.plusAny} continente à sua escolha.` : `Dominar ${names} por completo.`;
+      const list = obj.groups.map(groupName);
+      const names = list.some((n) => n.includes(' e ')) ? list.join('; ') : list.join(' e ');
+      const noun = map.groupNoun ?? 'continente';
+      return obj.plusAny > 0 ? `Dominar ${names}, e mais 1 ${noun} à sua escolha.` : `Dominar ${names} por completo.`;
     }
     case 'eliminate':
       return `Eliminar ${players[obj.target].name}. Se outro jogador fizer isso antes, seu objetivo passa a ser dominar ${obj.fallback.count} territórios.`;
