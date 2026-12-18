@@ -1,36 +1,49 @@
 import './style.css';
+import { newGame } from './game/engine';
+import { makeSeed } from './game/rng';
+import { toGameMap } from './game/rules';
 import { MapView } from './map/MapView';
 import type { MapData } from './map/types';
+import { $ } from './ui/dom';
+import { GameScreen, loadSave } from './ui/GameScreen';
+import { showSetup } from './ui/setup';
 
 const BASE = import.meta.env.BASE_URL;
-const panel = document.getElementById('panel')!;
-const status = document.getElementById('status')!;
 
 async function start() {
   const map: MapData = await (await fetch(`${BASE}maps/world.json`)).json();
-  const groupName = new Map(map.groups.map((g) => [g.id, g.name]));
+  const gm = toGameMap(map);
+  let screen: GameScreen | null = null;
 
-  const view = new MapView(document.getElementById('map')!, {
-    onSelect(t, neighbors) {
-      if (!t) { panel.hidden = true; return; }
-      const item = (n: { id: number; type: string }) =>
-        `<li class="${n.type}">${map.territories[n.id].name}${n.type === 'sea' ? ' <small>(mar)</small>' : ''}</li>`;
-      panel.innerHTML = `
-        <h2>${t.name}</h2>
-        <p class="group">${groupName.get(t.group)}</p>
-        <p><strong>Área:</strong> ${t.areaKm2.toLocaleString('pt-BR')} km²</p>
-        <p><strong>Países:</strong> ${t.countries.join(', ')}</p>
-        <h3>Fronteiras (${neighbors.length})</h3>
-        <ul>${neighbors.map(item).join('')}</ul>`;
-      panel.hidden = false;
-    },
+  const view = new MapView($('map'), {
+    onTerritoryClick: (id, info) => screen?.handleClick(id, info.shift),
+    onBackgroundClick: () => screen?.handleBackground(),
+    onHover: (id) => screen?.handleHover(id),
   });
   await view.load(map, `${BASE}maps/relief.webp`);
-  status.textContent = `${map.territories.length} territórios · ${map.links.length} fronteiras — arraste para mover, roda do mouse para zoom`;
-  window.addEventListener('keydown', (e) => { if (e.key === 'Escape') view.select(null); if (e.key === 'Home') view.fitToScreen(); });
+
+  // O tooltip segue o mouse.
+  window.addEventListener('pointermove', (e) => {
+    const tip = $('tooltip');
+    tip.style.left = `${e.clientX + 16}px`;
+    tip.style.top = `${e.clientY + 16}px`;
+  });
+
+  const menu = async () => {
+    screen = null;
+    const saved = loadSave();
+    const choice = await showSetup({ canContinue: saved?.owner?.length === gm.territoryCount });
+    const state = choice === 'continue' ? saved! : newGame(gm, choice.players, makeSeed()).state;
+    screen = new GameScreen(map, gm, view, state, menu);
+  };
+  if (import.meta.env.DEV) {
+    // Gancho de depuração para testes automatizados no navegador.
+    Object.assign(window, { __dbg: { state: () => screen?.snapshot, pos: (t: number) => view.territoryScreenPos(t), adj: (t: number) => gm.adjacency[t] } });
+  }
+  await menu();
 }
 
 start().catch((err) => {
   console.error(err);
-  status.textContent = `erro ao carregar: ${err.message}`;
+  $('turn').textContent = `erro ao carregar: ${err.message}`;
 });

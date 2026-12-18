@@ -7,8 +7,15 @@
   </head>
   <body>
     <div id="map"></div>
-    <header id="topbar"><h1>Conquista</h1><span id="status">carregando mapa…</span></header>
-    <aside id="panel" hidden></aside>
+    <header id="topbar">
+      <h1>Conquista</h1>
+      <div id="turn"></div>
+      <div id="actions"></div>
+    </header>
+    <aside id="players" hidden></aside>
+    <aside id="log" hidden></aside>
+    <div id="tooltip" hidden></div>
+    <div id="modal" hidden></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,24 +1,28 @@
 ﻿import { Application, Container, Graphics, Sprite, Text, Texture, type FederatedPointerEvent } from 'pixi.js';
 import type { Link, MapData, Territory } from './types';
-import { buildAdjacency, type Neighbor } from './graph';
 
-// Cor por continente (fase 1). Na fase 2 vira a cor do dono do território.
-const GROUP_COLORS: Record<string, number> = {
-  'North America': 0xe8a33d,
-  'South America': 0x5bbf5b,
-  Europe: 0x4f8fe0,
-  Africa: 0xd9663f,
-  Asia: 0xc9c23a,
-  Oceania: 0xb065d6,
-};
-
-const FILL_ALPHA = 0.32;
-const FILL_ALPHA_HOVER = 0.55;
+const FILL_ALPHA = 0.5;
+const FILL_ALPHA_HOVER = 0.72;
+const NEUTRAL = 0xbbbbbb;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 8;
+/** Abaixo deste zoom os nomes somem (só ficam os exércitos). */
+const NAMES_MIN_ZOOM = 0.55;
+
+export interface ClickInfo {
+  shift: boolean;
+}
 
 export interface MapViewEvents {
-  onSelect?: (t: Territory | null, neighbors: Neighbor[]) => void;
+  onTerritoryClick?: (id: number, info: ClickInfo) => void;
+  onBackgroundClick?: () => void;
+  onHover?: (id: number | null) => void;
+}
+
+export interface Highlight {
+  selected: number | null;
+  targets: number[];
+  targetColor: number;
 }
 
 function loadImage(url: string): Promise<HTMLImageElement> {
@@ -30,20 +34,27 @@ function loadImage(url: string): Promise<HTMLImageElement> {
   });
 }
 
+interface Badge {
+  root: Container;
+  circle: Graphics;
+  count: Text;
+  name: Text;
+}
+
 export class MapView {
   private app = new Application();
   private world = new Container();
   private fills = new Map<number, Graphics>();
-  private highlight = new Graphics();
-  private adjacency: Neighbor[][] = [];
-  private selected: number | null = null;
+  private badges = new Map<number, Badge>();
+  private highlightG = new Graphics();
+  private badgeLayer = new Container();
   private map!: MapData;
+  private dragged = false;
 
   constructor(private host: HTMLElement, private events: MapViewEvents = {}) {}
 
   async load(map: MapData, reliefUrl: string) {
     this.map = map;
-    this.adjacency = buildAdjacency(map);
     const [img] = await Promise.all([
       loadImage(reliefUrl),
       this.app.init({ resizeTo: this.host, background: 0x0a1626, antialias: true, autoDensity: true, resolution: window.devicePixelRatio }),
@@ -65,30 +76,56 @@ export class MapView {
     const borders = new Graphics();
     for (const t of map.territories) {
       for (const p of t.polys) {
-        borders.poly(p.outer).stroke({ width: 1.2, color: 0x1b1b1b, alpha: 0.85 });
-        for (const h of p.holes) borders.poly(h).stroke({ width: 1.2, color: 0x1b1b1b, alpha: 0.85 });
+        borders.poly(p.outer).stroke({ width: 1.2, color: 0x111111, alpha: 0.9 });
+        for (const h of p.holes) borders.poly(h).stroke({ width: 1.2, color: 0x111111, alpha: 0.9 });
       }
     }
-    this.world.addChild(borders, this.highlight);
-
-    const labels = new Container();
-    for (const t of map.territories) {
-      const txt = new Text({
-        text: t.name,
-        style: { fontFamily: 'system-ui, sans-serif', fontSize: 24, fontWeight: '700', fill: 0xffffff, stroke: { color: 0x000000, width: 5 }, align: 'center' },
-        resolution: 2,
-      });
-      txt.anchor.set(0.5);
-      txt.position.set(t.label[0], t.label[1]);
-      txt.eventMode = 'none';
-      labels.addChild(txt);
-    }
-    this.world.addChild(labels);
+    this.world.addChild(borders, this.highlightG, this.badgeLayer);
+    for (const t of map.territories) this.makeBadge(t);
 
     this.setupPanZoom();
-    this.app.resize(); // garante que app.screen já tem o tamanho do container
+    this.app.resize();
     this.fitToScreen();
   }
+
+  // ---- Estilo por território -------------------------------------------------
+
+  setOwnerColor(id: number, color: number | null) {
+    this.fills.get(id)!.tint = color ?? NEUTRAL;
+    this.badges.get(id)!.circle.tint = color ?? NEUTRAL;
+  }
+
+  setArmies(id: number, n: number | null) {
+    const b = this.badges.get(id)!;
+    b.circle.visible = b.count.visible = n !== null;
+    if (n !== null) b.count.text = String(n);
+  }
+
+  setHighlight(h: Highlight) {
+    const g = this.highlightG;
+    g.clear();
+    for (const id of h.targets) this.outline(id, h.targetColor, 4);
+    if (h.selected !== null) this.outline(h.selected, 0xffffff, 5);
+  }
+
+  private outline(id: number, color: number, width: number) {
+    for (const p of this.map.territories[id].polys) this.highlightG.poly(p.outer).stroke({ width, color });
+  }
+
+  /** Pequena animação de "pulso" num território (ex.: após batalha). */
+  pulse(id: number) {
+    const b = this.badges.get(id)!;
+    const start = performance.now();
+    const base = b.root.scale.x;
+    const tick = () => {
+      const k = (performance.now() - start) / 350;
+      if (k >= 1) { this.updateBadgeScale(); this.app.ticker.remove(tick); return; }
+      b.root.scale.set(base * (1 + 0.5 * Math.sin(k * Math.PI)));
+    };
+    this.app.ticker.add(tick);
+  }
+
+  // ---- Construção ------------------------------------------------------------
 
   private makeTerritory(t: Territory): Graphics {
     const g = new Graphics();
@@ -96,15 +133,51 @@ export class MapView {
       g.poly(p.outer).fill({ color: 0xffffff });
       for (const h of p.holes) g.poly(h).cut();
     }
-    g.tint = GROUP_COLORS[t.group] ?? 0xffffff;
+    g.tint = NEUTRAL;
     g.alpha = FILL_ALPHA;
     g.eventMode = 'static';
     g.cursor = 'pointer';
-    g.on('pointerover', () => { g.alpha = FILL_ALPHA_HOVER; });
-    g.on('pointerout', () => { g.alpha = this.selected === t.id ? FILL_ALPHA_HOVER : FILL_ALPHA; });
-    g.on('pointertap', () => { if (!this.dragged) this.select(t.id); });
+    g.on('pointerover', () => { g.alpha = FILL_ALPHA_HOVER; this.events.onHover?.(t.id); });
+    g.on('pointerout', () => { g.alpha = FILL_ALPHA; this.events.onHover?.(null); });
+    g.on('pointertap', (e: FederatedPointerEvent) => {
+      if (!this.dragged) this.events.onTerritoryClick?.(t.id, { shift: e.shiftKey });
+    });
     this.fills.set(t.id, g);
     return g;
+  }
+
+  private makeBadge(t: Territory) {
+    const root = new Container();
+    root.position.set(t.label[0], t.label[1]);
+    root.eventMode = 'none';
+    const circle = new Graphics().circle(0, 0, 11).fill(0xffffff).stroke({ width: 2, color: 0x000000 });
+    circle.tint = NEUTRAL;
+    const count = new Text({
+      text: '',
+      style: { fontFamily: 'system-ui, sans-serif', fontSize: 12, fontWeight: '800', fill: 0xffffff, stroke: { color: 0x000000, width: 3 } },
+      resolution: 4,
+    });
+    count.anchor.set(0.5);
+    const name = new Text({
+      text: t.name,
+      style: { fontFamily: 'system-ui, sans-serif', fontSize: 11, fontWeight: '700', fill: 0xffffff, stroke: { color: 0x000000, width: 3 } },
+      resolution: 4,
+    });
+    name.anchor.set(0.5, 1);
+    name.y = -13;
+    root.addChild(circle, count, name);
+    this.badgeLayer.addChild(root);
+    this.badges.set(t.id, { root, circle, count, name });
+  }
+
+  /** Mantém os marcadores com tamanho constante na tela, independente do zoom. */
+  private updateBadgeScale() {
+    const s = this.world.scale.x;
+    const showNames = s >= NAMES_MIN_ZOOM;
+    for (const b of this.badges.values()) {
+      b.root.scale.set(1 / s);
+      b.name.visible = showNames;
+    }
   }
 
   /** Linha tracejada entre os pontos mais próximos de dois territórios. */
@@ -112,37 +185,16 @@ export class MapView {
     if (!l.pts) return;
     const [[x1, y1], [x2, y2]] = l.pts;
     if (l.wrap) {
-      // Cruza a borda: desenha cada metade até a borda mais próxima.
       const leftFirst = x1 < x2;
-      const edgeA = leftFirst ? 0 : this.map.width;
-      const edgeB = leftFirst ? this.map.width : 0;
-      dashed(g, x1, y1, edgeA, (y1 + y2) / 2);
-      dashed(g, x2, y2, edgeB, (y1 + y2) / 2);
+      dashed(g, x1, y1, leftFirst ? 0 : this.map.width, (y1 + y2) / 2);
+      dashed(g, x2, y2, leftFirst ? this.map.width : 0, (y1 + y2) / 2);
     } else {
       dashed(g, x1, y1, x2, y2);
     }
     g.stroke({ width: 3.5, color: 0xffffff, alpha: 0.9 });
   }
 
-  select(id: number | null) {
-    if (this.selected !== null) this.fills.get(this.selected)!.alpha = FILL_ALPHA;
-    this.selected = id;
-    this.highlight.clear();
-    if (id === null) { this.events.onSelect?.(null, []); return; }
-    this.fills.get(id)!.alpha = FILL_ALPHA_HOVER;
-    const t = this.map.territories[id];
-    const neighbors = this.adjacency[id];
-    for (const n of neighbors) this.outline(this.map.territories[n.id], n.type === 'land' ? 0xffd54a : 0x5fd3ff, 2.5);
-    this.outline(t, 0xffffff, 3.5);
-    this.events.onSelect?.(t, neighbors);
-  }
-
-  private outline(t: Territory, color: number, width: number) {
-    for (const p of t.polys) this.highlight.poly(p.outer).stroke({ width, color });
-  }
-
-  // ---- Pan / zoom ---------------------------------------------------------
-  private dragged = false;
+  // ---- Pan / zoom ------------------------------------------------------------
 
   private setupPanZoom() {
     const stage = this.app.stage;
@@ -167,9 +219,8 @@ export class MapView {
     const end = () => { dragging = false; };
     stage.on('pointerup', end);
     stage.on('pointerupoutside', end);
-    // Clique no oceano limpa a seleção.
     stage.on('pointertap', (e: FederatedPointerEvent) => {
-      if (!this.dragged && e.target === stage) this.select(null);
+      if (!this.dragged && e.target === stage) this.events.onBackgroundClick?.();
     });
 
     this.app.canvas.addEventListener('wheel', (ev) => {
@@ -179,11 +230,18 @@ export class MapView {
       const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, old * factor));
       const rect = this.app.canvas.getBoundingClientRect();
       const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
-      // Mantém o ponto sob o cursor fixo.
       this.world.x = mx - ((mx - this.world.x) * next) / old;
       this.world.y = my - ((my - this.world.y) * next) / old;
       this.world.scale.set(next);
+      this.updateBadgeScale();
     }, { passive: false });
+  }
+
+  /** Posição na tela (px CSS) do marcador de um território. */
+  territoryScreenPos(id: number): [number, number] {
+    const [x, y] = this.map.territories[id].label;
+    const s = this.world.scale.x;
+    return [this.world.x + x * s, this.world.y + y * s];
   }
 
   fitToScreen() {
@@ -193,6 +251,7 @@ export class MapView {
     this.world.scale.set(s);
     this.world.x = (width - this.map.width * s) / 2;
     this.world.y = (height - this.map.height * s) / 2;
+    this.updateBadgeScale();
   }
 }
 

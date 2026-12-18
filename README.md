@@ -2,6 +2,18 @@
 
 Jogo de estratégia por turnos no navegador: conquiste territórios num mapa do mundo real, com relevo, vegetação e o tamanho real dos continentes (projeção Equal Earth).
 
+## Como jogar
+
+De 2 a 10 jogadores no mesmo computador. Cada turno tem três fases:
+
+1. **Reforço**: você recebe metade dos seus territórios em exércitos (mínimo 3), mais o bônus de cada continente que dominar por inteiro. Clique nos seus territórios para posicioná-los (<kbd>Shift</kbd>+clique põe todos).
+2. **Ataque**: selecione um território seu com 2 ou mais exércitos e clique num vizinho inimigo. O ataque usa até 3 dados e a defesa até 2; os maiores são comparados e o empate é da defesa. <kbd>Shift</kbd>+clique ataca até conquistar.
+3. **Remanejamento**: mova exércitos entre territórios vizinhos seus. Cada exército só se move uma vez por turno.
+
+Vence quem conquistar o mundo. A partida fica salva no navegador.
+
+Atalhos: <kbd>Enter</kbd> avança a fase, <kbd>Esc</kbd> desfaz a seleção, <kbd>Home</kbd> volta ao mapa inteiro.
+
 ## Rodando
 
 ```bash
