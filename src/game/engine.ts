@@ -1,8 +1,9 @@
 // Motor de regras: funções puras (estado + ação -> novo estado + eventos).
 // Nenhuma função aqui altera o estado recebido.
+import { assignObjectives, objectiveMet } from './objectives';
 import { nextInt, rollDie, shuffle } from './rng';
 import { RULES } from './rules';
-import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState, type Player, type PlayerKind } from './types';
+import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState, type Player, type PlayerKind, type WinMode } from './types';
 
 export interface PlayerSetup {
   name: string;
@@ -50,14 +51,20 @@ export function fortifyTargets(s: GameState, map: GameMap, from: number): number
 
 // ---- Início ------------------------------------------------------------------
 
-export function newGame(map: GameMap, setups: PlayerSetup[], seed: number): Result {
+export interface GameOptions {
+  winMode?: WinMode;
+}
+
+export function newGame(map: GameMap, setups: PlayerSetup[], seed: number, options: GameOptions = {}): Result {
   if (setups.length < 2 || setups.length > RULES.maxPlayers) {
     throw new IllegalAction(`a partida precisa de 2 a ${RULES.maxPlayers} participantes`);
   }
+  const winMode = options.winMode ?? 'objective';
   const n = map.territoryCount;
   const holder = { rng: seed >>> 0 };
-  const players: Player[] = setups.map((p, id) => ({ id, name: p.name, color: p.color, kind: p.kind, alive: true }));
+  const players: Player[] = setups.map((p, id) => ({ id, name: p.name, color: p.color, kind: p.kind, alive: true, objective: null }));
   const first = nextInt(holder, players.length);
+  if (winMode === 'objective') assignObjectives(holder, map, players);
 
   // Distribui os territórios embaralhados um a um. A distribuição começa pelo
   // último a jogar, para que as sobras fiquem com quem joga depois.
@@ -69,6 +76,7 @@ export function newGame(map: GameMap, setups: PlayerSetup[], seed: number): Resu
 
   const s: GameState = {
     version: 1,
+    winMode,
     rng: holder.rng,
     players,
     owner,
@@ -164,6 +172,10 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
         if (territoriesOf(s, defender).length === 0) {
           s.players[defender].alive = false;
           events.push({ type: 'eliminated', player: defender, by: me });
+          // Quem tinha de eliminar esse jogador, e não foi quem eliminou, recebe o objetivo reserva.
+          for (const p of s.players) {
+            if (p.id !== me && p.objective?.type === 'eliminate' && p.objective.target === defender) p.objective = p.objective.fallback;
+          }
         }
         if (territoriesOf(s, me).length === map.territoryCount) {
           // Conquistou tudo: move 1 exército para não deixar o território vazio.
@@ -171,7 +183,7 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
           s.armies[to] = 1;
           s.phase = 'over';
           s.winner = me;
-          events.push({ type: 'won', player: me });
+          events.push({ type: 'won', player: me, reason: 'domination' });
           break;
         }
         const min = Math.min(nAtk, s.armies[from] - 1);
@@ -235,6 +247,20 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
 
     default:
       throw new IllegalAction('ação desconhecida');
+  }
+
+  // Objetivo cumprido durante o próprio turno: vitória imediata.
+  if (s.phase !== 'over' && s.players[me].alive && objectiveMet(s, map, me)) {
+    if (s.phase === 'occupy') {
+      // Fecha a conquista pendente com o mínimo, para o estado final ficar válido.
+      const o = s.occupy!;
+      s.armies[o.from] -= o.min;
+      s.armies[o.to] += o.min;
+      s.occupy = null;
+    }
+    s.phase = 'over';
+    s.winner = me;
+    events.push({ type: 'won', player: me, reason: 'objective' });
   }
   return { state: s, events };
 }

@@ -10,12 +10,27 @@ export interface GameMap {
 
 export type PlayerKind = 'human' | 'bot';
 
+/**
+ * Objetivo secreto. Gerado a partir do mapa, então funciona em qualquer recorte.
+ * - territories: dominar `count` territórios, cada um com ao menos `minArmies` exércitos;
+ * - groups: dominar os grupos listados e mais `plusAny` grupo(s) à escolha;
+ * - eliminate: eliminar o jogador `target` (se outro o eliminar, vira `fallback`).
+ */
+export type Objective =
+  | { type: 'territories'; count: number; minArmies: number }
+  | { type: 'groups'; groups: string[]; plusAny: number }
+  | { type: 'eliminate'; target: number; fallback: { type: 'territories'; count: number; minArmies: number } };
+
+export type WinMode = 'objective' | 'domination';
+
 export interface Player {
   id: number;
   name: string;
   color: number;
   kind: PlayerKind;
   alive: boolean;
+  /** null no modo "conquistar o mundo". */
+  objective: Objective | null;
 }
 
 export type Phase = 'reinforce' | 'attack' | 'occupy' | 'fortify' | 'over';
@@ -29,6 +44,7 @@ export interface PendingOccupy {
 
 export interface GameState {
   version: 1;
+  winMode: WinMode;
   rng: number;
   players: Player[];
   /** Dono de cada território (id do jogador). */
@@ -68,7 +84,7 @@ export type GameEvent =
   | { type: 'moved'; player: number; from: number; to: number; count: number }
   | { type: 'eliminated'; player: number; by: number }
   | { type: 'turnStarted'; player: number; round: number; reinforcements: number }
-  | { type: 'won'; player: number };
+  | { type: 'won'; player: number; reason: 'objective' | 'domination' };
 
 export class IllegalAction extends Error {
   constructor(message: string) {

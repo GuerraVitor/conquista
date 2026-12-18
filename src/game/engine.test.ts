@@ -22,7 +22,7 @@ const two: PlayerSetup[] = [
 
 /** Estado controlado: dono e exércitos definidos pelo teste. */
 function fixture(owner: number[], armies: number[], patch: Partial<GameState> = {}): GameState {
-  const base = newGame(line, two, 1).state;
+  const base = newGame(line, two, 1, { winMode: 'domination' }).state;
   return { ...base, owner, armies, current: 0, phase: 'attack', reinforcements: 0, ...patch };
 }
 
@@ -182,7 +182,7 @@ describe('simulação no mapa-múndi', () => {
   it('mantém os invariantes em partidas aleatórias', () => {
     for (let seed = 1; seed <= 5; seed++) {
       const players = Array.from({ length: 2 + seed }, (_, i) => ({ name: `J${i}`, color: i, kind: 'human' as const }));
-      let s = newGame(world, players, seed).state;
+      let s = newGame(world, players, seed, { winMode: 'domination' }).state;
       const r = { rng: seed * 999 };
       for (let step = 0; step < 4000 && s.phase !== 'over'; step++) {
         s = applyAction(s, world, randomAction(s, world, r)).state;

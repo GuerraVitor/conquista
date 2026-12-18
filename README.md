@@ -4,13 +4,17 @@ Jogo de estratégia por turnos no navegador: conquiste territórios num mapa do 
 
 ## Como jogar
 
-De 2 a 10 jogadores no mesmo computador. Cada turno tem três fases:
+De 2 a 10 participantes, humanos (no mesmo computador) ou bots. Cada turno tem três fases:
 
 1. **Reforço**: você recebe metade dos seus territórios em exércitos (mínimo 3), mais o bônus de cada continente que dominar por inteiro. Clique nos seus territórios para posicioná-los (<kbd>Shift</kbd>+clique põe todos).
 2. **Ataque**: selecione um território seu com 2 ou mais exércitos e clique num vizinho inimigo. O ataque usa até 3 dados e a defesa até 2; os maiores são comparados e o empate é da defesa. <kbd>Shift</kbd>+clique ataca até conquistar.
 3. **Remanejamento**: mova exércitos entre territórios vizinhos seus. Cada exército só se move uma vez por turno.
 
-Vence quem conquistar o mundo. A partida fica salva no navegador.
+**Vitória**:
+- **Objetivo secreto** (padrão): cada jogador recebe um objetivo sorteado, como dominar dois continentes (às vezes mais um à escolha), dominar uma porcentagem do mapa ou eliminar um adversário. Se outra pessoa eliminar o seu alvo, você passa a ter de dominar metade do mapa. Ganha quem cumprir o objetivo primeiro, no próprio turno.
+- **Conquistar o mundo**: vence quem dominar todos os territórios.
+
+Com um só humano, o objetivo fica sempre visível no painel. Com vários, cada um vê o seu pelo botão "Meu objetivo" na própria vez. A partida fica salva no navegador.
 
 Atalhos: <kbd>Enter</kbd> avança a fase, <kbd>Esc</kbd> desfaz a seleção, <kbd>Home</kbd> volta ao mapa inteiro.
 

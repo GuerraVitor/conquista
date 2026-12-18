@@ -62,6 +62,13 @@ kbd { font-size: 11px; padding: 1px 5px; border: 1px solid #ffffff55; border-rad
 #modal .center { text-align: center; font-size: 22px; margin: 6px 0 0; }
 .field { display: flex; align-items: center; gap: 10px; }
 .field input { width: 70px; }
+.field-row { display: flex; gap: 24px; flex-wrap: wrap; }
+.objective { margin: 0 0 12px; padding: 8px 10px; border-radius: 8px; background: #ffd54a1a; border: 1px solid #ffd54a55; font-size: 13px; line-height: 1.4; }
+.objective b { color: #ffd54a; }
+.progress { height: 5px; border-radius: 3px; background: #ffffff22; margin-top: 6px; overflow: hidden; }
+.progress > div { height: 100%; background: #ffd54a; }
+.reveal li { margin: 6px 0; }
+.bot-tag { font-size: 10px; padding: 0 4px; border-radius: 3px; background: #ffffff22; margin-left: 4px; vertical-align: middle; }
 .player-row { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
 .player-row input { flex: 1; }
 .occupy { display: flex; align-items: center; gap: 10px; }

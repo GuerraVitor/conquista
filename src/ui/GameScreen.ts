@@ -1,19 +1,29 @@
-// Liga o motor de regras à tela: cliques no mapa viram ações, e o estado
-// resultante é desenhado no mapa e nos painéis.
+// Liga o motor de regras à tela: cliques no mapa viram ações, o estado
+// resultante é desenhado no mapa e nos painéis, e os bots jogam sozinhos.
+import { botAction } from '../game/bot';
 import { applyAction, attackTargets, fortifyTargets, movableFrom, reinforcementsFor, territoriesOf } from '../game/engine';
+import { describeObjective, objectiveProgress } from '../game/objectives';
 import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState } from '../game/types';
 import type { MapView } from '../map/MapView';
 import type { MapData } from '../map/types';
 import { $, esc, hex, hideModal, showModal } from './dom';
 
 const SAVE_KEY = 'conquista.save.v1';
+const FAST_KEY = 'conquista.fastBots';
 const ATTACK_COLOR = 0xff4d4d;
 const FORTIFY_COLOR = 0x4dff88;
+
+/** Pausa (ms) antes de cada tipo de ação dos bots, para dar para acompanhar. */
+const BOT_DELAY: Record<Action['type'], number> = {
+  place: 450, attack: 380, occupy: 250, endAttack: 300, fortify: 300, endTurn: 500,
+};
 
 export function loadSave(): GameState | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    return raw ? (JSON.parse(raw) as GameState) : null;
+    const s = raw ? (JSON.parse(raw) as GameState) : null;
+    // Saves de versões antigas (sem objetivos) não são compatíveis.
+    return s && s.winMode ? s : null;
   } catch {
     return null;
   }
@@ -34,6 +44,9 @@ const PHASE_LABEL: Record<GameState['phase'], string> = {
 export class GameScreen {
   private selected: number | null = null;
   private logLines: string[] = [];
+  private botTimer = 0;
+  private fast = localStorage.getItem(FAST_KEY) === '1';
+  private destroyed = false;
 
   constructor(
     private map: MapData,
@@ -48,14 +61,24 @@ export class GameScreen {
     window.addEventListener('keydown', this.onKey);
     this.render();
     // Partida salva no meio de uma conquista: reabre a escolha de ocupação.
-    if (state.phase === 'occupy') this.askOccupy();
+    if (state.phase === 'occupy' && !this.isBotTurn()) this.askOccupy();
     else this.announceTurn();
+    this.scheduleBot();
+  }
+
+  private isBotTurn() {
+    return this.state.players[this.state.current].kind === 'bot';
+  }
+
+  private humans() {
+    return this.state.players.filter((p) => p.kind === 'human');
   }
 
   // ---- Entrada --------------------------------------------------------------
 
   handleClick(t: number, shift: boolean) {
     const s = this.state;
+    if (s.phase === 'over' || this.isBotTurn() || !$('modal').hidden) return;
     const me = s.current;
     switch (s.phase) {
       case 'reinforce':
@@ -93,7 +116,10 @@ export class GameScreen {
     this.select(null);
   }
 
+  private hovered: number | null = null;
+
   handleHover(t: number | null) {
+    this.hovered = t;
     const tip = $('tooltip');
     if (t === null) { tip.hidden = true; return; }
     const s = this.state;
@@ -119,11 +145,11 @@ export class GameScreen {
     try {
       const { state, events } = applyAction(this.state, this.gm, action);
       this.state = state;
-      this.handleEvents(events);
       if (state.phase === 'over') clearSave();
       else localStorage.setItem(SAVE_KEY, JSON.stringify(state));
       this.render();
-      if (state.phase === 'occupy') this.askOccupy();
+      this.handleEvents(events);
+      if (state.phase === 'occupy' && !this.isBotTurn()) this.askOccupy();
       if (state.phase === 'over') this.showVictory();
       return true;
     } catch (err) {
@@ -138,6 +164,21 @@ export class GameScreen {
     while (this.state.phase === 'attack' && this.state.owner[to] !== me && this.state.armies[from] >= 2) {
       if (!this.dispatch({ type: 'attack', from, to })) break;
     }
+  }
+
+  /** Agenda a próxima ação do bot da vez (uma por vez, com pausa). */
+  private scheduleBot() {
+    if (this.destroyed || this.botTimer || this.state.phase === 'over' || !this.isBotTurn()) return;
+    const next = botAction(this.state, this.gm);
+    const delay = BOT_DELAY[next.type] / (this.fast ? 5 : 1);
+    this.botTimer = window.setTimeout(() => {
+      this.botTimer = 0;
+      if (this.destroyed) return;
+      // Se um diálogo estiver aberto (ex.: aviso de eliminação), espera fechar.
+      if (!$('modal').hidden) { this.botTimer = window.setTimeout(() => { this.botTimer = 0; this.scheduleBot(); }, 300); return; }
+      this.dispatch(botAction(this.state, this.gm));
+      this.scheduleBot();
+    }, delay);
   }
 
   private handleEvents(events: GameEvent[]) {
@@ -156,6 +197,7 @@ export class GameScreen {
           break;
         case 'eliminated':
           this.log(`☠ ${pn(e.player)} foi eliminado por ${pn(e.by)}.`);
+          if (s.players[e.player].kind === 'human' && s.phase !== 'over') this.humanEliminated(e.player);
           break;
         case 'turnStarted':
           this.log(`<hr>Rodada ${e.round}: vez de ${pn(e.player)} (+${e.reinforcements} exércitos)`);
@@ -163,7 +205,7 @@ export class GameScreen {
           this.announceTurn();
           break;
         case 'won':
-          this.log(`🏆 ${pn(e.player)} venceu!`);
+          this.log(`🏆 ${pn(e.player)} venceu${e.reason === 'objective' ? ' cumprindo o objetivo' : ' conquistando o mundo'}!`);
           break;
       }
     }
@@ -178,17 +220,46 @@ export class GameScreen {
 
   private announceTurn() {
     const s = this.state;
-    if (s.phase === 'over') return;
-    const p = s.players[s.current];
-    // Com vários humanos no mesmo computador, avisa de quem é a vez.
+    if (s.phase === 'over' || this.isBotTurn()) return;
+    // Só faz sentido "passar a vez" quando há mais de um humano vivo.
     if (s.players.filter((x) => x.alive && x.kind === 'human').length < 2) return;
+    const p = s.players[s.current];
     const m = showModal(`
       <h2><span class="chip big" style="background:${hex(p.color)}"></span> Vez de ${esc(p.name)}</h2>
       <p>Rodada ${s.round} · você recebe <b>${s.reinforcements}</b> exércitos.</p>
+      ${s.winMode === 'objective' ? '<p class="hint">Só você deve ver seu objetivo: use o botão "Meu objetivo".</p>' : ''}
       <div class="buttons"><button id="go" class="primary">Jogar</button></div>`);
     const go = m.querySelector<HTMLButtonElement>('#go')!;
     go.onclick = () => hideModal();
     go.focus();
+  }
+
+  private showObjective() {
+    const s = this.state;
+    const p = s.players[s.current];
+    const pct = Math.round(objectiveProgress(s, this.gm, p.id) * 100);
+    const m = showModal(`
+      <h2>🎯 Objetivo de ${esc(p.name)}</h2>
+      <p class="objective">${esc(describeObjective(p.objective, this.gm, s.players))}
+        <div class="progress"><div style="width:${pct}%"></div></div></p>
+      <div class="buttons"><button id="ok" class="primary">Fechar</button></div>`);
+    m.querySelector<HTMLButtonElement>('#ok')!.onclick = () => hideModal();
+  }
+
+  private humanEliminated(player: number) {
+    const humansAlive = this.state.players.filter((p) => p.alive && p.kind === 'human').length;
+    const name = esc(this.state.players[player].name);
+    if (humansAlive > 0) {
+      const m = showModal(`<h2>☠ ${name} foi eliminado</h2><div class="buttons"><button id="ok" class="primary">Continuar</button></div>`);
+      m.querySelector<HTMLButtonElement>('#ok')!.onclick = () => hideModal();
+      return;
+    }
+    const m = showModal(`
+      <h2>☠ ${name} foi eliminado</h2>
+      <p>Não há mais humanos na partida. Você pode assistir os bots até o fim.</p>
+      <div class="buttons"><button id="new" class="secondary">Nova partida</button><button id="watch" class="primary">Assistir</button></div>`);
+    m.querySelector<HTMLButtonElement>('#watch')!.onclick = () => { hideModal(); this.setFast(true); };
+    m.querySelector<HTMLButtonElement>('#new')!.onclick = () => { hideModal(); this.destroy(); clearSave(); this.onNewGame(); };
   }
 
   private askOccupy() {
@@ -215,19 +286,31 @@ export class GameScreen {
     ok.onclick = () => {
       hideModal();
       this.dispatch({ type: 'occupy', count: Number(range.value) });
-      // Mantém a seleção no território de onde o ataque saiu, se ainda puder atacar.
       if (this.state.armies[o.from] < 2) this.select(null);
     };
     ok.focus();
   }
 
   private showVictory() {
-    const w = this.state.players[this.state.winner!];
+    const s = this.state;
+    const w = s.players[s.winner!];
+    const how = s.winMode === 'objective' && w.objective ? `cumpriu o objetivo: <i>${esc(describeObjective(w.objective, this.gm, s.players))}</i>` : 'conquistou o mundo!';
+    const reveal = s.winMode === 'objective'
+      ? `<h3>Objetivos</h3><ul class="reveal">${s.players.map((p) => `<li><span class="chip" style="background:${hex(p.color)}"></span> <b>${esc(p.name)}</b>: ${esc(describeObjective(p.objective, this.gm, s.players))}</li>`).join('')}</ul>`
+      : '';
     const m = showModal(`
-      <h2>🏆 ${esc(w.name)} conquistou o mundo!</h2>
-      <p>Partida encerrada na rodada ${this.state.round}.</p>
+      <h2>🏆 ${esc(w.name)} venceu!</h2>
+      <p>${esc(w.name)} ${how}</p>
+      <p class="hint">Partida encerrada na rodada ${s.round}.</p>
+      ${reveal}
       <div class="buttons"><button id="again" class="primary">Nova partida</button></div>`);
     m.querySelector<HTMLButtonElement>('#again')!.onclick = () => { hideModal(); this.destroy(); this.onNewGame(); };
+  }
+
+  private setFast(on: boolean) {
+    this.fast = on;
+    localStorage.setItem(FAST_KEY, on ? '1' : '0');
+    this.renderTopbar();
   }
 
   // ---- Desenho --------------------------------------------------------------
@@ -241,6 +324,7 @@ export class GameScreen {
     this.renderHighlight();
     this.renderTopbar();
     this.renderPlayers();
+    if (this.hovered !== null) this.handleHover(this.hovered);
   }
 
   private renderHighlight() {
@@ -257,6 +341,7 @@ export class GameScreen {
   private renderTopbar() {
     const s = this.state;
     const p = s.players[s.current];
+    const bot = this.isBotTurn();
     const hints: Record<GameState['phase'], string> = {
       reinforce: `Clique nos seus territórios para posicionar <b>${s.reinforcements}</b> exército(s). <kbd>Shift</kbd>+clique põe todos.`,
       attack: 'Selecione um território seu e clique num vizinho inimigo. <kbd>Shift</kbd>+clique ataca até conquistar.',
@@ -266,41 +351,55 @@ export class GameScreen {
     };
     $('turn').innerHTML = `
       <span class="chip big" style="background:${hex(p.color)}"></span>
-      <div><div class="who">${esc(p.name)} <small>· Rodada ${s.round} · ${PHASE_LABEL[s.phase]}</small></div>
-      <div class="hint">${hints[s.phase]}</div></div>`;
+      <div><div class="who">${esc(p.name)}${bot ? '<span class="bot-tag">BOT</span>' : ''} <small>· Rodada ${s.round} · ${PHASE_LABEL[s.phase]}</small></div>
+      <div class="hint">${bot && s.phase !== 'over' ? 'Pensando…' : hints[s.phase]}</div></div>`;
 
     const actions = $('actions');
     const btn = (id: string, label: string, cls = 'primary') => `<button id="${id}" class="${cls}">${label}</button>`;
     let html = '';
-    if (s.phase === 'attack') html = btn('endAttack', 'Encerrar ataques ⏎');
-    if (s.phase === 'fortify') html = btn('endTurn', 'Encerrar turno ⏎');
+    const severalHumans = this.humans().length >= 2;
+    if (!bot && s.phase !== 'over' && s.winMode === 'objective' && severalHumans) html += btn('objective', '🎯 Meu objetivo', 'secondary');
+    if (!bot && s.phase === 'attack') html += btn('endAttack', 'Encerrar ataques ⏎');
+    if (!bot && s.phase === 'fortify') html += btn('endTurn', 'Encerrar turno ⏎');
+    if (s.players.some((x) => x.kind === 'bot')) html += btn('speed', this.fast ? 'Bots: rápido' : 'Bots: normal', 'secondary');
     html += btn('menu', 'Nova partida', 'secondary');
     actions.innerHTML = html;
+    actions.querySelector<HTMLButtonElement>('#objective')?.addEventListener('click', () => this.showObjective());
     actions.querySelector<HTMLButtonElement>('#endAttack')?.addEventListener('click', () => { this.select(null); this.dispatch({ type: 'endAttack' }); });
     actions.querySelector<HTMLButtonElement>('#endTurn')?.addEventListener('click', () => this.dispatch({ type: 'endTurn' }));
+    actions.querySelector<HTMLButtonElement>('#speed')?.addEventListener('click', () => this.setFast(!this.fast));
     actions.querySelector<HTMLButtonElement>('#menu')!.onclick = () => this.confirmNewGame();
   }
 
   private renderPlayers() {
     const s = this.state;
+    // Com um único humano, o objetivo dele fica sempre visível no painel.
+    const humans = this.humans();
+    let objectiveBox = '';
+    if (s.winMode === 'objective' && humans.length === 1 && humans[0].alive) {
+      const h = humans[0];
+      const pct = Math.round(objectiveProgress(s, this.gm, h.id) * 100);
+      objectiveBox = `<h3>🎯 Seu objetivo</h3><div class="objective">${esc(describeObjective(h.objective, this.gm, s.players))}
+        <div class="progress"><div style="width:${pct}%"></div></div></div>`;
+    }
     const rows = s.players.map((p) => {
       const terr = territoriesOf(s, p.id);
       const armies = terr.reduce((a, t) => a + s.armies[t], 0);
       const groups = this.gm.groups.filter((g) => g.territories.every((t) => s.owner[t] === p.id)).map((g) => g.name);
       return `<li class="${p.id === s.current ? 'current' : ''} ${p.alive ? '' : 'dead'}">
         <span class="chip" style="background:${hex(p.color)}"></span>
-        <span class="name">${esc(p.name)}</span>
+        <span class="name">${esc(p.name)}${p.kind === 'bot' ? '<span class="bot-tag">BOT</span>' : ''}</span>
         <span class="stats" title="territórios · exércitos · reforço do próximo turno">${terr.length} terr. · ${armies} exérc.${p.alive ? ` · <b>+${reinforcementsFor(s, this.gm, p.id)}</b>` : ''}</span>
         ${groups.length ? `<div class="groups">${groups.map(esc).join(', ')}</div>` : ''}
       </li>`;
     }).join('');
     const bonuses = this.gm.groups.map((g) => `<li>${esc(g.name)} <b>+${g.bonus}</b> <small>(${g.territories.length})</small></li>`).join('');
-    $('players').innerHTML = `<h3>Jogadores</h3><ul class="plist">${rows}</ul><h3>Bônus por continente</h3><ul class="bonus">${bonuses}</ul>`;
+    $('players').innerHTML = `${objectiveBox}<h3>Jogadores</h3><ul class="plist">${rows}</ul><h3>Bônus por continente</h3><ul class="bonus">${bonuses}</ul>`;
   }
 
   private log(html: string) {
     this.logLines.push(html);
-    if (this.logLines.length > 60) this.logLines.shift();
+    if (this.logLines.length > 80) this.logLines.shift();
     const el = $('log');
     el.hidden = false;
     el.innerHTML = this.logLines.map((l) => `<div>${l}</div>`).join('');
@@ -331,6 +430,9 @@ export class GameScreen {
   }
 
   destroy() {
+    this.destroyed = true;
+    clearTimeout(this.botTimer);
+    clearTimeout(this.flashTimer);
     window.removeEventListener('keydown', this.onKey);
   }
 }

@@ -33,7 +33,7 @@ async function start() {
     screen = null;
     const saved = loadSave();
     const choice = await showSetup({ canContinue: saved?.owner?.length === gm.territoryCount });
-    const state = choice === 'continue' ? saved! : newGame(gm, choice.players, makeSeed()).state;
+    const state = choice === 'continue' ? saved! : newGame(gm, choice.players, makeSeed(), { winMode: choice.winMode }).state;
     screen = new GameScreen(map, gm, view, state, menu);
   };
   if (import.meta.env.DEV) {
