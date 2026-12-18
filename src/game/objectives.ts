@@ -2,21 +2,30 @@
 import { shuffle, type RngHolder } from './rng';
 import type { GameMap, GameState, Objective, Player } from './types';
 
-/** Frações do mapa usadas nos objetivos de território. */
-const TERRITORIES_SHARE = 0.56; // dominar ~56% do mapa
-const TERRITORIES_ARMIES_SHARE = 0.42; // ~42% com 2+ exércitos cada
-const FALLBACK_SHARE = 0.5; // quando o alvo de "eliminar" sai do jogo por outra mão
+/**
+ * Frações do mapa usadas nos objetivos de território. Com poucos jogadores cada
+ * um já começa com uma fatia grande, então a meta é no mínimo a fatia inicial
+ * mais uma margem.
+ */
+const share = (base: number, margin: number, players: number) => Math.min(0.9, Math.max(base, 1 / players + margin));
+const territoriesShare = (players: number) => share(0.56, 0.25, players); // ~56% do mapa
+const territoriesArmiesShare = (players: number) => share(0.42, 0.15, players); // ~42% com 2+ exércitos
+const fallbackShare = (players: number) => share(0.5, 0.2, players);
 
-export function fallbackObjective(map: GameMap) {
-  return { type: 'territories' as const, count: Math.round(map.territoryCount * FALLBACK_SHARE), minArmies: 1 };
+/** "Eliminar um jogador" só é equilibrado com um número médio de jogadores. */
+export const ELIMINATE_MIN_PLAYERS = 3;
+export const ELIMINATE_MAX_PLAYERS = 6;
+
+export function fallbackObjective(map: GameMap, players: number) {
+  return { type: 'territories' as const, count: Math.round(map.territoryCount * fallbackShare(players)), minArmies: 1 };
 }
 
-/** Objetivos que não dependem dos jogadores (territórios e grupos). */
-export function mapObjectives(map: GameMap): Objective[] {
+/** Objetivos que não dependem de quem são os jogadores (territórios e grupos). */
+export function mapObjectives(map: GameMap, players = 4): Objective[] {
   const n = map.territoryCount;
   const out: Objective[] = [
-    { type: 'territories', count: Math.round(n * TERRITORIES_SHARE), minArmies: 1 },
-    { type: 'territories', count: Math.round(n * TERRITORIES_ARMIES_SHARE), minArmies: 2 },
+    { type: 'territories', count: Math.round(n * territoriesShare(players)), minArmies: 1 },
+    { type: 'territories', count: Math.round(n * territoriesArmiesShare(players)), minArmies: 2 },
   ];
   // Pares de grupos que somam entre ~38% e ~50% do mapa; pares menores (25–38%)
   // ganham "+1 grupo à escolha" para manter a dificuldade parecida.
@@ -33,16 +42,18 @@ export function mapObjectives(map: GameMap): Objective[] {
 
 /** Sorteia um objetivo diferente para cada jogador (o alvo de "eliminar" nunca é ele mesmo). */
 export function assignObjectives(holder: RngHolder, map: GameMap, players: Player[]) {
+  const n = players.length;
+  const withEliminate = n >= ELIMINATE_MIN_PLAYERS && n <= ELIMINATE_MAX_PLAYERS;
   const pool: Objective[] = [
-    ...mapObjectives(map),
-    ...players.map((p) => ({ type: 'eliminate' as const, target: p.id, fallback: fallbackObjective(map) })),
+    ...mapObjectives(map, n),
+    ...(withEliminate ? players.map((p) => ({ type: 'eliminate' as const, target: p.id, fallback: fallbackObjective(map, n) })) : []),
   ];
   let deck = shuffle(holder, pool);
   for (const p of players) {
     let idx = deck.findIndex((o) => !(o.type === 'eliminate' && o.target === p.id));
     if (idx === -1) {
-      // Baralho esgotado (muitos jogadores): reaproveita os objetivos de território.
-      deck = shuffle(holder, mapObjectives(map).filter((o) => o.type === 'territories'));
+      // Baralho esgotado (muitos jogadores): reaproveita os objetivos do mapa.
+      deck = shuffle(holder, mapObjectives(map, n));
       idx = 0;
     }
     p.objective = deck[idx];

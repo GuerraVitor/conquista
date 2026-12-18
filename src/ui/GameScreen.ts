@@ -1,7 +1,8 @@
 // Liga o motor de regras à tela: cliques no mapa viram ações, o estado
 // resultante é desenhado no mapa e nos painéis, e os bots jogam sozinhos.
 import { botAction } from '../game/bot';
-import { applyAction, attackTargets, fortifyTargets, movableFrom, reinforcementsFor, territoriesOf } from '../game/engine';
+import { applyAction, attackTargets, dieSides, fortifyTargets, incomeFor, movableFrom, nextUpgradeCost, reinforcementsFor, territoriesOf, upgradeBlocker, upgradedCount } from '../game/engine';
+import { RULES } from '../game/rules';
 import { describeObjective, objectiveProgress } from '../game/objectives';
 import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState } from '../game/types';
 import type { MapView } from '../map/MapView';
@@ -10,20 +11,21 @@ import { $, esc, hex, hideModal, showModal } from './dom';
 
 const SAVE_KEY = 'conquista.save.v1';
 const FAST_KEY = 'conquista.fastBots';
+const OVERLAY_KEY = 'conquista.bonusOverlay';
 const ATTACK_COLOR = 0xff4d4d;
 const FORTIFY_COLOR = 0x4dff88;
 
 /** Pausa (ms) antes de cada tipo de ação dos bots, para dar para acompanhar. */
 const BOT_DELAY: Record<Action['type'], number> = {
-  place: 450, attack: 380, occupy: 250, endAttack: 300, fortify: 300, endTurn: 500,
+  place: 450, attack: 380, occupy: 250, endAttack: 300, fortify: 300, endTurn: 500, upgrade: 500,
 };
 
 export function loadSave(): GameState | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     const s = raw ? (JSON.parse(raw) as GameState) : null;
-    // Saves de versões antigas (sem objetivos) não são compatíveis.
-    return s && s.winMode ? s : null;
+    // Saves de versões antigas não são compatíveis.
+    return s && s.version === 2 ? s : null;
   } catch {
     return null;
   }
@@ -46,6 +48,9 @@ export class GameScreen {
   private logLines: string[] = [];
   private botTimer = 0;
   private fast = localStorage.getItem(FAST_KEY) === '1';
+  private overlay = localStorage.getItem(OVERLAY_KEY) === '1';
+  /** Modo loja: clicar num território seu abre a compra de dados. */
+  private shopMode = false;
   private destroyed = false;
 
   constructor(
@@ -59,6 +64,8 @@ export class GameScreen {
     $('log').innerHTML = '';
     $('log').hidden = true;
     window.addEventListener('keydown', this.onKey);
+    this.view.setGroupBonuses(this.gm.groups);
+    this.view.setBonusOverlay(this.overlay);
     this.render();
     // Partida salva no meio de uma conquista: reabre a escolha de ocupação.
     if (state.phase === 'occupy' && !this.isBotTurn()) this.askOccupy();
@@ -80,6 +87,11 @@ export class GameScreen {
     const s = this.state;
     if (s.phase === 'over' || this.isBotTurn() || !$('modal').hidden) return;
     const me = s.current;
+    if (this.shopMode) {
+      if (s.owner[t] !== me) return this.flash('Na loja, clique num território seu.');
+      this.openShop(t);
+      return;
+    }
     switch (s.phase) {
       case 'reinforce':
         if (s.owner[t] !== me) return this.flash('Reforce um território seu.');
@@ -126,15 +138,23 @@ export class GameScreen {
     const terr = this.map.territories[t];
     const owner = s.players[s.owner[t]];
     const group = this.gm.groups.find((g) => g.id === terr.group);
+    const atk = dieSides(s.atkLevel[t]);
+    const def = dieSides(s.defLevel[t]);
     tip.innerHTML = `<strong>${esc(terr.name)}</strong><br>
       <span class="chip" style="background:${hex(owner.color)}"></span> ${esc(owner.name)} · ${s.armies[t]} exército(s)<br>
-      <small>${esc(group?.name ?? '')} · ${esc(terr.countries.slice(0, 4).join(', '))}${terr.countries.length > 4 ? '…' : ''}</small>`;
+      ${group ? `Continente: ${esc(group.name)} <b>(bônus +${group.bonus})</b><br>` : ''}
+      ${terr.income > 0 ? `<span class="coin-text">◉ Polo econômico: +${terr.income} moeda(s)/turno</span><br>` : ''}
+      Dados: ataque d${atk} · defesa d${def}<br>
+      <small>${esc(terr.countries.slice(0, 4).join(', '))}${terr.countries.length > 4 ? '…' : ''}</small>`;
     tip.hidden = false;
   }
 
   private onKey = (e: KeyboardEvent) => {
     if (!$('modal').hidden) return;
-    if (e.key === 'Escape') this.select(null);
+    if (e.target instanceof HTMLInputElement) return;
+    if (e.key === 'Escape') { this.select(null); if (this.shopMode) this.toggleShop(); }
+    if (e.key === 'b' || e.key === 'B') this.toggleOverlay();
+    if ((e.key === 'l' || e.key === 'L') && this.canShop()) this.toggleShop();
     if (e.key === 'Enter') $('actions').querySelector<HTMLButtonElement>('button.primary')?.click();
     if (e.key === 'Home') this.view.fitToScreen();
   };
@@ -199,8 +219,13 @@ export class GameScreen {
           this.log(`☠ ${pn(e.player)} foi eliminado por ${pn(e.by)}.`);
           if (s.players[e.player].kind === 'human' && s.phase !== 'over') this.humanEliminated(e.player);
           break;
+        case 'upgraded':
+          this.log(`${pn(e.player)} comprou <b>d${dieSides(e.level)}</b> de ${e.kind === 'atk' ? 'ataque' : 'defesa'} em ${tn(e.territory)} <small>(−${e.cost} ◉)</small>`);
+          this.view.pulse(e.territory);
+          break;
         case 'turnStarted':
-          this.log(`<hr>Rodada ${e.round}: vez de ${pn(e.player)} (+${e.reinforcements} exércitos)`);
+          this.log(`<hr>Rodada ${e.round}: vez de ${pn(e.player)} (+${e.reinforcements} exércitos${e.income ? `, +${e.income} ◉` : ''})`);
+          this.shopMode = false;
           this.select(null);
           this.announceTurn();
           break;
@@ -307,6 +332,57 @@ export class GameScreen {
     m.querySelector<HTMLButtonElement>('#again')!.onclick = () => { hideModal(); this.destroy(); this.onNewGame(); };
   }
 
+  // ---- Loja e camada de bônus ------------------------------------------------
+
+  private canShop() {
+    const s = this.state;
+    return !this.isBotTurn() && ['reinforce', 'attack', 'fortify'].includes(s.phase);
+  }
+
+  private toggleShop() {
+    this.shopMode = !this.shopMode && this.canShop();
+    this.select(null);
+    this.renderTopbar();
+  }
+
+  private toggleOverlay() {
+    this.overlay = !this.overlay;
+    localStorage.setItem(OVERLAY_KEY, this.overlay ? '1' : '0');
+    this.view.setBonusOverlay(this.overlay);
+    this.renderTopbar();
+  }
+
+  private openShop(t: number) {
+    const s = this.state;
+    const me = s.players[s.current];
+    const terr = this.map.territories[t];
+    const row = (kind: 'atk' | 'def', label: string) => {
+      const level = kind === 'atk' ? s.atkLevel[t] : s.defLevel[t];
+      const cost = nextUpgradeCost(level);
+      const blocker = upgradeBlocker(s, t, kind);
+      const now = `d${dieSides(level)}`;
+      const next = cost === null ? '' : ` → <b>d${dieSides(level + 1)}</b>`;
+      return `<div class="shop-row">
+        <span>${label}: ${now}${next}</span>
+        ${cost === null ? '<span class="hint">máximo</span>' : `<button data-buy="${kind}" class="primary" ${blocker ? 'disabled' : ''} title="${esc(blocker ?? '')}">Comprar · ${cost} ◉</button>`}
+      </div>${blocker && cost !== null ? `<div class="hint shop-why">${esc(blocker)}</div>` : ''}`;
+    };
+    const m = showModal(`
+      <h2>🛒 Loja · ${esc(terr.name)}</h2>
+      <p>Você tem <b class="coin-text">${me.coins} moeda(s)</b>. Territórios melhorados: ${upgradedCount(s, me.id)}/${RULES.maxUpgradedTerritories}.</p>
+      ${row('atk', 'Ataque (ataques que saem daqui)')}
+      ${row('def', 'Defesa (quando atacarem aqui)')}
+      <p class="hint">Quem conquistar este território herda os dados com um nível a menos.</p>
+      <div class="buttons"><button id="close" class="secondary">Fechar</button></div>`);
+    m.querySelectorAll<HTMLButtonElement>('[data-buy]').forEach((b) => {
+      b.onclick = () => {
+        hideModal();
+        if (this.dispatch({ type: 'upgrade', territory: t, kind: b.dataset.buy as 'atk' | 'def' })) this.openShop(t);
+      };
+    });
+    m.querySelector<HTMLButtonElement>('#close')!.onclick = () => hideModal();
+  }
+
   private setFast(on: boolean) {
     this.fast = on;
     localStorage.setItem(FAST_KEY, on ? '1' : '0');
@@ -320,6 +396,7 @@ export class GameScreen {
     for (let t = 0; t < this.gm.territoryCount; t++) {
       this.view.setOwnerColor(t, s.players[s.owner[t]].color);
       this.view.setArmies(t, s.armies[t]);
+      this.view.setDice(t, dieSides(s.atkLevel[t]), dieSides(s.defLevel[t]));
     }
     this.renderHighlight();
     this.renderTopbar();
@@ -349,22 +426,31 @@ export class GameScreen {
       fortify: 'Mova exércitos entre territórios vizinhos seus. <kbd>Shift</kbd>+clique move todos.',
       over: '',
     };
+    const hint = bot && s.phase !== 'over'
+      ? 'Pensando…'
+      : this.shopMode
+        ? 'Loja: clique num território seu para comprar dados melhores. <kbd>Esc</kbd> sai da loja.'
+        : hints[s.phase];
     $('turn').innerHTML = `
       <span class="chip big" style="background:${hex(p.color)}"></span>
       <div><div class="who">${esc(p.name)}${bot ? '<span class="bot-tag">BOT</span>' : ''} <small>· Rodada ${s.round} · ${PHASE_LABEL[s.phase]}</small></div>
-      <div class="hint">${bot && s.phase !== 'over' ? 'Pensando…' : hints[s.phase]}</div></div>`;
+      <div class="hint">${hint}</div></div>`;
 
     const actions = $('actions');
     const btn = (id: string, label: string, cls = 'primary') => `<button id="${id}" class="${cls}">${label}</button>`;
     let html = '';
     const severalHumans = this.humans().length >= 2;
     if (!bot && s.phase !== 'over' && s.winMode === 'objective' && severalHumans) html += btn('objective', '🎯 Meu objetivo', 'secondary');
+    if (this.canShop()) html += btn('shop', `🛒 Loja · ${p.coins} ◉`, this.shopMode ? 'toggled' : 'secondary');
+    html += btn('overlay', this.overlay ? 'Ocultar bônus' : 'Mostrar bônus', this.overlay ? 'toggled' : 'secondary');
     if (!bot && s.phase === 'attack') html += btn('endAttack', 'Encerrar ataques ⏎');
     if (!bot && s.phase === 'fortify') html += btn('endTurn', 'Encerrar turno ⏎');
     if (s.players.some((x) => x.kind === 'bot')) html += btn('speed', this.fast ? 'Bots: rápido' : 'Bots: normal', 'secondary');
     html += btn('menu', 'Nova partida', 'secondary');
     actions.innerHTML = html;
     actions.querySelector<HTMLButtonElement>('#objective')?.addEventListener('click', () => this.showObjective());
+    actions.querySelector<HTMLButtonElement>('#shop')?.addEventListener('click', () => this.toggleShop());
+    actions.querySelector<HTMLButtonElement>('#overlay')!.onclick = () => this.toggleOverlay();
     actions.querySelector<HTMLButtonElement>('#endAttack')?.addEventListener('click', () => { this.select(null); this.dispatch({ type: 'endAttack' }); });
     actions.querySelector<HTMLButtonElement>('#endTurn')?.addEventListener('click', () => this.dispatch({ type: 'endTurn' }));
     actions.querySelector<HTMLButtonElement>('#speed')?.addEventListener('click', () => this.setFast(!this.fast));
@@ -390,6 +476,7 @@ export class GameScreen {
         <span class="chip" style="background:${hex(p.color)}"></span>
         <span class="name">${esc(p.name)}${p.kind === 'bot' ? '<span class="bot-tag">BOT</span>' : ''}</span>
         <span class="stats" title="territórios · exércitos · reforço do próximo turno">${terr.length} terr. · ${armies} exérc.${p.alive ? ` · <b>+${reinforcementsFor(s, this.gm, p.id)}</b>` : ''}</span>
+        ${p.alive ? `<span class="stats coin-text" title="moedas · renda por turno">◉ ${p.coins} moeda(s) · +${incomeFor(s, this.gm, p.id)}/turno</span>` : ''}
         ${groups.length ? `<div class="groups">${groups.map(esc).join(', ')}</div>` : ''}
       </li>`;
     }).join('');

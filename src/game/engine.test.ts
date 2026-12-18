@@ -10,6 +10,7 @@ import type { MapData } from '../map/types';
 const line: GameMap = {
   territoryCount: 4,
   adjacency: [[1], [0, 2], [1, 3], [2]],
+  income: [0, 0, 0, 0],
   groups: [
     { id: 'A', name: 'A', territories: [0, 1], bonus: 2 },
     { id: 'B', name: 'B', territories: [2, 3], bonus: 3 },
@@ -28,7 +29,7 @@ function fixture(owner: number[], armies: number[], patch: Partial<GameState> = 
 
 describe('newGame', () => {
   it('distribui todos os territórios de forma equilibrada', () => {
-    const map = { ...line, territoryCount: 10, adjacency: Array.from({ length: 10 }, () => []) };
+    const map = { ...line, territoryCount: 10, adjacency: Array.from({ length: 10 }, () => []), income: new Array(10).fill(0) };
     const three = [...two, { name: 'Caio', color: 3, kind: 'human' as const }];
     const { state } = newGame(map, three, 42);
     const counts = [0, 1, 2].map((p) => territoriesOf(state, p).length);

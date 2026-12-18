@@ -15,6 +15,8 @@ export interface Territory {
   areaKm2: number;
   label: [number, number];
   polys: Poly[];
+  /** Moedas por turno se for território especial (polo econômico); 0 se não for. */
+  income: number;
 }
 
 export interface Link {
@@ -31,6 +33,9 @@ export interface Group {
   id: string;
   name: string;
   territories: number[];
+  /** Anéis externos do contorno do grupo (camada de bônus). */
+  outline: number[][];
+  label: [number, number];
 }
 
 export interface MapData {

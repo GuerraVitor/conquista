@@ -1,7 +1,44 @@
 // Bot heurístico. É determinístico (não sorteia nada): dado o mesmo estado,
 // escolhe sempre a mesma ação. O azar fica só nos dados do motor.
-import { attackTargets, fortifyTargets, movableFrom, territoriesOf } from './engine';
+import { attackTargets, dieSides, fortifyTargets, movableFrom, territoriesOf, upgradeBlocker } from './engine';
 import type { Action, GameMap, GameState } from './types';
+
+interface Ctx {
+  s: GameState;
+  map: GameMap;
+  me: number;
+  mine: number[];
+  interest: Map<string, number>;
+  /** Índice do grupo de cada território. */
+  gIdx: number[];
+}
+
+export function botAction(s: GameState, map: GameMap): Action {
+  const me = s.current;
+  const ctx: Ctx = { s, map, me, mine: territoriesOf(s, me), interest: groupInterest(s, map, me), gIdx: groupIndex(map) };
+
+  switch (s.phase) {
+    case 'reinforce': {
+      const target = bestPlacement(ctx);
+      // Loja: primeiro dado de ataque no ponto de concentração; depois defesa
+      // no território valioso mais ameaçado.
+      if (upgradeBlocker(s, target, 'atk') === null) return { type: 'upgrade', territory: target, kind: 'atk' };
+      const guard = mostThreatened(ctx);
+      if (guard !== null && upgradeBlocker(s, guard, 'def') === null) return { type: 'upgrade', territory: guard, kind: 'def' };
+      return { type: 'place', territory: target, count: s.reinforcements };
+    }
+    case 'attack':
+      return bestAttack(ctx);
+    case 'occupy':
+      return occupyChoice(ctx);
+    case 'fortify':
+      return bestFortify(ctx);
+    default:
+      throw new Error(`bot não sabe jogar na fase ${s.phase}`);
+  }
+}
+
+// ---- Avaliação --------------------------------------------------------------
 
 /** Interesse do bot em cada grupo (continente), de 0 a ~2. */
 function groupInterest(s: GameState, map: GameMap, me: number): Map<string, number> {
@@ -9,8 +46,7 @@ function groupInterest(s: GameState, map: GameMap, me: number): Map<string, numb
   const out = new Map<string, number>();
   for (const g of map.groups) {
     const owned = g.territories.filter((t) => s.owner[t] === me).length;
-    const frac = owned / g.territories.length;
-    let v = frac + (g.bonus / g.territories.length) * 0.5;
+    let v = owned / g.territories.length + (g.bonus / g.territories.length) * 0.5;
     if (obj?.type === 'groups' && obj.groups.includes(g.id)) v += 1;
     if (obj?.type === 'groups' && obj.plusAny > 0 && !obj.groups.includes(g.id)) v += 0.3;
     out.set(g.id, v);
@@ -18,38 +54,97 @@ function groupInterest(s: GameState, map: GameMap, me: number): Map<string, numb
   return out;
 }
 
-function groupOf(map: GameMap): number[] {
+function groupIndex(map: GameMap): number[] {
   const out = new Array<number>(map.territoryCount).fill(-1);
   map.groups.forEach((g, gi) => g.territories.forEach((t) => (out[t] = gi)));
   return out;
 }
 
 /** Valor de atacar `to` a partir de `from` (maior = melhor); null se não vale a pena. */
-function attackScore(s: GameState, map: GameMap, me: number, from: number, to: number, interest: Map<string, number>, gIdx: number[]): number | null {
-  const atk = s.armies[from] - 1;
-  const def = s.armies[to];
-  // Só ataca com vantagem razoável.
-  if (atk < 2 && def > 1) return null;
+function attackScore(ctx: Ctx, s: GameState, from: number, to: number): number | null {
+  const { map, me, interest, gIdx } = ctx;
+  // Força "efetiva": dados maiores valem mais (d8 vale ~8/6 de um d6).
+  const atk = ((s.armies[from] - 1) * dieSides(s.atkLevel[from])) / 6;
+  const def = (s.armies[to] * dieSides(s.defLevel[to])) / 6;
+  if (s.armies[from] - 1 < 2 && s.armies[to] > 1) return null;
   if (atk < def + 1) return null;
   const obj = s.players[me].objective;
   const g = map.groups[gIdx[to]];
-  let score = (atk - def) * 0.5 + (interest.get(g?.id ?? '') ?? 0) * 3;
+  let score = (atk - def) * 0.5 + (interest.get(g?.id ?? '') ?? 0) * 3 + map.income[to] * 1.5;
   if (obj?.type === 'eliminate' && s.owner[to] === obj.target) score += 6;
-  // Prefere alvos que completam um grupo.
   if (g) {
-    const missing = g.territories.filter((t) => s.owner[t] !== me).length;
-    if (missing === 1) score += 5;
+    // Completa um grupo.
+    if (g.territories.filter((t) => s.owner[t] !== me).length === 1) score += 5;
+    // Quebra o bônus de um adversário.
+    if (g.territories.every((t) => s.owner[t] === s.owner[to])) score += 3;
   }
-  // Quebra o bônus de um adversário.
-  if (g && g.territories.every((t) => s.owner[t] === s.owner[to])) score += 3;
   return score;
 }
 
+/** Melhor lugar para concentrar os reforços (todos num lugar só). */
+function bestPlacement(ctx: Ctx): number {
+  const { s, map, me, mine, gIdx } = ctx;
+  let best = { t: mine[0], score: -Infinity };
+  for (const t of mine) {
+    const enemies = map.adjacency[t].filter((n) => s.owner[n] !== me);
+    if (enemies.length === 0) continue;
+    const boosted = { ...s, armies: s.armies.slice() };
+    boosted.armies[t] += s.reinforcements;
+    // Defesa: territórios ameaçados dentro de grupos já dominados também contam.
+    const threat = enemies.reduce((a, n) => a + s.armies[n], 0) - s.armies[t];
+    const g = map.groups[gIdx[t]];
+    const guarding = g && g.territories.every((x) => s.owner[x] === me) ? threat * 0.4 : 0;
+    for (const e of enemies) {
+      const total = (attackScore(ctx, boosted, t, e) ?? -100) + guarding;
+      if (total > best.score) best = { t, score: total };
+    }
+  }
+  return best.t;
+}
+
+/** Território valioso (especial ou de grupo dominado) com maior pressão inimiga. */
+function mostThreatened(ctx: Ctx): number | null {
+  const { s, map, me, mine, gIdx } = ctx;
+  let best: { t: number; threat: number } | null = null;
+  for (const t of mine) {
+    const g = map.groups[gIdx[t]];
+    const valuable = map.income[t] > 0 || (g !== undefined && g.territories.every((x) => s.owner[x] === me));
+    if (!valuable) continue;
+    const threat = map.adjacency[t].filter((n) => s.owner[n] !== me).reduce((a, n) => a + s.armies[n], 0);
+    if (threat > 0 && (!best || threat > best.threat)) best = { t, threat };
+  }
+  return best?.t ?? null;
+}
+
+// ---- Fases ------------------------------------------------------------------
+
+function bestAttack(ctx: Ctx): Action {
+  const { s, map, mine } = ctx;
+  let best: { from: number; to: number; score: number } | null = null;
+  for (const from of mine) {
+    for (const to of attackTargets(s, map, from)) {
+      const sc = attackScore(ctx, s, from, to);
+      if (sc !== null && (!best || sc > best.score)) best = { from, to, score: sc };
+    }
+  }
+  return best ? { type: 'attack', from: best.from, to: best.to } : { type: 'endAttack' };
+}
+
+function occupyChoice(ctx: Ctx): Action {
+  const { s, map, me } = ctx;
+  const o = s.occupy!;
+  // Se a origem ainda faz fronteira com inimigos, divide; senão, leva tudo.
+  const fromThreat = map.adjacency[o.from].filter((n) => n !== o.to && s.owner[n] !== me).reduce((a, n) => a + s.armies[n], 0);
+  if (fromThreat === 0) return { type: 'occupy', count: o.max };
+  return { type: 'occupy', count: Math.max(o.min, Math.min(o.max, Math.ceil(o.max / 2))) };
+}
+
 /** Distância (em saltos por territórios próprios) até o inimigo mais próximo. */
-function frontDistance(s: GameState, map: GameMap, me: number): number[] {
+function frontDistance(ctx: Ctx): number[] {
+  const { s, map, me, mine } = ctx;
   const dist = new Array<number>(map.territoryCount).fill(Infinity);
   const queue: number[] = [];
-  for (const t of territoriesOf(s, me)) {
+  for (const t of mine) {
     if (map.adjacency[t].some((n) => s.owner[n] !== me)) { dist[t] = 0; queue.push(t); }
   }
   for (let i = 0; i < queue.length; i++) {
@@ -61,72 +156,18 @@ function frontDistance(s: GameState, map: GameMap, me: number): number[] {
   return dist;
 }
 
-export function botAction(s: GameState, map: GameMap): Action {
-  const me = s.current;
-  const mine = territoriesOf(s, me);
-  const interest = groupInterest(s, map, me);
-  const gIdx = groupOf(map);
-
-  switch (s.phase) {
-    case 'reinforce': {
-      // Melhor ataque disponível depois de reforçar: o território que ganha mais
-      // com exércitos extras. Coloca tudo num lugar só (concentra força).
-      let best = { t: mine[0], score: -Infinity };
-      for (const t of mine) {
-        const enemies = map.adjacency[t].filter((n) => s.owner[n] !== me);
-        if (enemies.length === 0) continue;
-        for (const e of enemies) {
-          const fake = { ...s, armies: s.armies.slice() };
-          fake.armies[t] += s.reinforcements;
-          const sc = attackScore(fake, map, me, t, e, interest, gIdx) ?? -100;
-          // Defesa: territórios ameaçados dentro de grupos já dominados também contam.
-          const threat = enemies.reduce((a, n) => a + s.armies[n], 0) - s.armies[t];
-          const g = map.groups[gIdx[t]];
-          const guarding = g && g.territories.every((x) => s.owner[x] === me) ? threat * 0.4 : 0;
-          const total = sc + guarding;
-          if (total > best.score) best = { t, score: total };
-        }
-      }
-      return { type: 'place', territory: best.t, count: s.reinforcements };
+/** Leva exércitos do interior para a frente de batalha. */
+function bestFortify(ctx: Ctx): Action {
+  const { s, map, mine } = ctx;
+  const dist = frontDistance(ctx);
+  let best: { from: number; to: number; count: number } | null = null;
+  for (const from of mine) {
+    if (dist[from] === 0 || movableFrom(s, from) === 0) continue;
+    for (const to of fortifyTargets(s, map, from)) {
+      if (dist[from] - dist[to] <= 0) continue;
+      const count = movableFrom(s, from);
+      if (!best || count > best.count) best = { from, to, count };
     }
-
-    case 'attack': {
-      let best: { from: number; to: number; score: number } | null = null;
-      for (const from of mine) {
-        for (const to of attackTargets(s, map, from)) {
-          const sc = attackScore(s, map, me, from, to, interest, gIdx);
-          if (sc !== null && (!best || sc > best.score)) best = { from, to, score: sc };
-        }
-      }
-      return best ? { type: 'attack', from: best.from, to: best.to } : { type: 'endAttack' };
-    }
-
-    case 'occupy': {
-      const o = s.occupy!;
-      // Se a origem ainda faz fronteira com inimigos, divide; senão, leva tudo.
-      const fromThreat = map.adjacency[o.from].filter((n) => n !== o.to && s.owner[n] !== me).reduce((a, n) => a + s.armies[n], 0);
-      if (fromThreat === 0) return { type: 'occupy', count: o.max };
-      const half = Math.ceil(o.max / 2);
-      return { type: 'occupy', count: Math.max(o.min, Math.min(o.max, half)) };
-    }
-
-    case 'fortify': {
-      // Leva exércitos do interior para a frente de batalha.
-      const dist = frontDistance(s, map, me);
-      let best: { from: number; to: number; count: number; gain: number } | null = null;
-      for (const from of mine) {
-        if (dist[from] === 0 || movableFrom(s, from) === 0) continue;
-        for (const to of fortifyTargets(s, map, from)) {
-          const gain = dist[from] - dist[to];
-          if (gain <= 0) continue;
-          const count = movableFrom(s, from);
-          if (!best || count > best.count) best = { from, to, count, gain };
-        }
-      }
-      return best ? { type: 'fortify', from: best.from, to: best.to, count: best.count } : { type: 'endTurn' };
-    }
-
-    default:
-      throw new Error(`bot não sabe jogar na fase ${s.phase}`);
   }
+  return best ? { type: 'fortify', from: best.from, to: best.to, count: best.count } : { type: 'endTurn' };
 }

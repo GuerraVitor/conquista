@@ -5,6 +5,8 @@ export interface GameMap {
   territoryCount: number;
   /** Vizinhos de cada território (terra ou mar, tanto faz para as regras). */
   adjacency: number[][];
+  /** Moedas por turno de cada território (0 = não é especial). */
+  income: number[];
   groups: { id: string; name: string; territories: number[]; bonus: number }[];
 }
 
@@ -31,6 +33,8 @@ export interface Player {
   alive: boolean;
   /** null no modo "conquistar o mundo". */
   objective: Objective | null;
+  /** Moedas para comprar upgrades de dados. */
+  coins: number;
 }
 
 export type Phase = 'reinforce' | 'attack' | 'occupy' | 'fortify' | 'over';
@@ -43,7 +47,8 @@ export interface PendingOccupy {
 }
 
 export interface GameState {
-  version: 1;
+  /** Muda quando o formato do estado muda (saves antigos são descartados). */
+  version: 2;
   winMode: WinMode;
   rng: number;
   players: Player[];
@@ -74,6 +79,7 @@ export type Action =
   | { type: 'occupy'; count: number }
   | { type: 'endAttack' }
   | { type: 'fortify'; from: number; to: number; count: number }
+  | { type: 'upgrade'; territory: number; kind: 'atk' | 'def' }
   | { type: 'endTurn' };
 
 /** O que aconteceu ao aplicar uma ação; a interface usa para animar/registrar. */
@@ -83,7 +89,8 @@ export type GameEvent =
   | { type: 'conquered'; player: number; territory: number; from: number }
   | { type: 'moved'; player: number; from: number; to: number; count: number }
   | { type: 'eliminated'; player: number; by: number }
-  | { type: 'turnStarted'; player: number; round: number; reinforcements: number }
+  | { type: 'turnStarted'; player: number; round: number; reinforcements: number; income: number }
+  | { type: 'upgraded'; player: number; territory: number; kind: 'atk' | 'def'; level: number; cost: number }
   | { type: 'won'; player: number; reason: 'objective' | 'domination' };
 
 export class IllegalAction extends Error {

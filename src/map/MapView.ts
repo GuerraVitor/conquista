@@ -39,6 +39,19 @@ interface Badge {
   circle: Graphics;
   count: Text;
   name: Text;
+  /** Moeda com a renda, só em territórios especiais. */
+  coin: Container | null;
+  /** Indicador de dados melhorados (ex.: "A8 D10"). */
+  dice: Text;
+}
+
+/** Cores dos continentes na camada de bônus. */
+const GROUP_COLORS = [0xffb300, 0x00e5ff, 0xff4081, 0x76ff03, 0xd500f9, 0xff6d00, 0x2979ff, 0xffffff];
+
+export interface GroupBonus {
+  id: string;
+  name: string;
+  bonus: number;
 }
 
 export class MapView {
@@ -48,6 +61,10 @@ export class MapView {
   private badges = new Map<number, Badge>();
   private highlightG = new Graphics();
   private badgeLayer = new Container();
+  private overlay = new Container();
+  private overlayLabelLayer = new Container();
+  private overlayLabels: Container[] = [];
+  private overlayOn = false;
   private map!: MapData;
   private dragged = false;
 
@@ -80,7 +97,11 @@ export class MapView {
         for (const h of p.holes) borders.poly(h).stroke({ width: 1.2, color: 0x111111, alpha: 0.9 });
       }
     }
-    this.world.addChild(borders, this.highlightG, this.badgeLayer);
+    this.overlay.visible = false;
+    this.overlay.eventMode = 'none';
+    this.overlayLabelLayer.visible = false;
+    this.overlayLabelLayer.eventMode = 'none';
+    this.world.addChild(borders, this.overlay, this.highlightG, this.badgeLayer, this.overlayLabelLayer);
     for (const t of map.territories) this.makeBadge(t);
 
     this.setupPanZoom();
@@ -99,6 +120,56 @@ export class MapView {
     const b = this.badges.get(id)!;
     b.circle.visible = b.count.visible = n !== null;
     if (n !== null) b.count.text = String(n);
+  }
+
+  /** Mostra os dados melhorados de um território (6 = sem upgrade). */
+  setDice(id: number, atkSides: number, defSides: number) {
+    const d = this.badges.get(id)!.dice;
+    const parts = [atkSides > 6 ? `A${atkSides}` : '', defSides > 6 ? `D${defSides}` : ''].filter(Boolean);
+    d.text = parts.join(' ');
+    d.visible = parts.length > 0;
+  }
+
+  // ---- Camada de bônus -----------------------------------------------------
+
+  /** Constrói a camada com o contorno de cada continente e o valor do bônus. */
+  setGroupBonuses(groups: GroupBonus[]) {
+    this.overlay.removeChildren();
+    this.overlayLabelLayer.removeChildren();
+    this.overlayLabels = [];
+    groups.forEach((g, i) => {
+      const color = GROUP_COLORS[i % GROUP_COLORS.length];
+      const data = this.map.groups.find((x) => x.id === g.id);
+      if (!data) return;
+      const line = new Graphics();
+      for (const ring of data.outline) line.poly(ring).stroke({ width: 7, color: 0x000000, alpha: 0.55 });
+      for (const ring of data.outline) line.poly(ring).stroke({ width: 4, color });
+      this.overlay.addChild(line);
+
+      // O rótulo fica numa camada acima dos marcadores e um pouco acima do
+      // ponto central, para não cobrir o número de exércitos.
+      const label = new Container();
+      label.position.set(data.label[0], data.label[1]);
+      label.pivot.set(0, 34);
+      const text = new Text({
+        text: `${g.name}  +${g.bonus}`,
+        style: { fontFamily: 'system-ui, sans-serif', fontSize: 17, fontWeight: '900', fill: color, stroke: { color: 0x000000, width: 5 } },
+        resolution: 3,
+      });
+      text.anchor.set(0.5);
+      const pad = new Graphics().roundRect(-text.width / 2 - 8, -text.height / 2 - 3, text.width + 16, text.height + 6, 8).fill({ color: 0x000000, alpha: 0.55 });
+      label.addChild(pad, text);
+      this.overlayLabelLayer.addChild(label);
+      this.overlayLabels.push(label);
+    });
+    this.updateBadgeScale();
+  }
+
+  setBonusOverlay(on: boolean) {
+    this.overlayOn = on;
+    this.overlay.visible = on;
+    this.overlayLabelLayer.visible = on;
+    this.updateBadgeScale();
   }
 
   setHighlight(h: Highlight) {
@@ -165,9 +236,34 @@ export class MapView {
     });
     name.anchor.set(0.5, 1);
     name.y = -13;
-    root.addChild(circle, count, name);
+
+    const dice = new Text({
+      text: '',
+      style: { fontFamily: 'system-ui, sans-serif', fontSize: 10, fontWeight: '900', fill: 0xffe082, stroke: { color: 0x000000, width: 3 } },
+      resolution: 4,
+    });
+    dice.anchor.set(0.5, 0);
+    dice.y = 12;
+    dice.visible = false;
+    root.addChild(circle, count, name, dice);
+
+    // Território especial: moeda dourada com a renda por turno.
+    let coin: Container | null = null;
+    if (t.income > 0) {
+      coin = new Container();
+      coin.position.set(15, -8);
+      const disc = new Graphics().circle(0, 0, 8).fill(0xffc107).stroke({ width: 1.5, color: 0x5d4000 });
+      const txt = new Text({
+        text: `+${t.income}`,
+        style: { fontFamily: 'system-ui, sans-serif', fontSize: 9, fontWeight: '900', fill: 0x3e2a00 },
+        resolution: 4,
+      });
+      txt.anchor.set(0.5);
+      coin.addChild(disc, txt);
+      root.addChild(coin);
+    }
     this.badgeLayer.addChild(root);
-    this.badges.set(t.id, { root, circle, count, name });
+    this.badges.set(t.id, { root, circle, count, name, coin, dice });
   }
 
   /** Mantém os marcadores com tamanho constante na tela, independente do zoom. */
@@ -177,7 +273,13 @@ export class MapView {
     for (const b of this.badges.values()) {
       b.root.scale.set(1 / s);
       b.name.visible = showNames;
+      // Com a camada de bônus ligada, as moedas ficam maiores.
+      if (b.coin) {
+        b.coin.scale.set(this.overlayOn ? 1.6 : 1);
+        b.coin.x = this.overlayOn ? 20 : 15;
+      }
     }
+    for (const l of this.overlayLabels) l.scale.set(1 / s);
   }
 
   /** Linha tracejada entre os pontos mais próximos de dois territórios. */

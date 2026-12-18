@@ -8,6 +8,10 @@ export const RULES = {
   minReinforcement: 3,
   /** Faces do dado por nível de upgrade. */
   dieSides: [6, 8, 10, 12],
+  /** Custo em moedas para subir ao nível 1 (d8), 2 (d10) e 3 (d12). */
+  upgradeCost: [4, 6, 9],
+  /** Máximo de territórios com algum upgrade que um jogador pode ter comprado. */
+  maxUpgradedTerritories: 3,
   minPlayers: 1,
   maxPlayers: 10,
 } as const;
@@ -48,6 +52,7 @@ export function toGameMap(map: MapData): GameMap {
   return {
     territoryCount: map.territories.length,
     adjacency,
+    income: map.territories.map((t) => t.income ?? 0),
     groups: map.groups.map((g) => ({ id: g.id, name: g.name, territories: g.territories, bonus: groupBonus(g.territories, adjacency) })),
   };
 }

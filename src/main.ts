@@ -38,7 +38,7 @@ async function start() {
   };
   if (import.meta.env.DEV) {
     // Gancho de depuração para testes automatizados no navegador.
-    Object.assign(window, { __dbg: { state: () => screen?.snapshot, pos: (t: number) => view.territoryScreenPos(t), adj: (t: number) => gm.adjacency[t] } });
+    Object.assign(window, { __dbg: { state: () => screen?.snapshot, pos: (t: number) => view.territoryScreenPos(t), adj: (t: number) => gm.adjacency[t], gm } });
   }
   await menu();
 }

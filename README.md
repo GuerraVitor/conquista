@@ -10,6 +10,10 @@ De 2 a 10 participantes, humanos (no mesmo computador) ou bots. Cada turno tem t
 2. **Ataque**: selecione um território seu com 2 ou mais exércitos e clique num vizinho inimigo. O ataque usa até 3 dados e a defesa até 2; os maiores são comparados e o empate é da defesa. <kbd>Shift</kbd>+clique ataca até conquistar.
 3. **Remanejamento**: mova exércitos entre territórios vizinhos seus. Cada exército só se move uma vez por turno.
 
+**Polos econômicos e loja de dados**: os territórios de maior PIB de cada continente (moeda dourada no mapa) rendem de 1 a 3 moedas no início do turno de quem os domina. Com as moedas, abra a **Loja** (<kbd>L</kbd>) e clique num território seu para trocar o dado de ataque ou de defesa dele: d6 → d8 (4 moedas) → d10 (6) → d12 (9). Cada jogador pode ter até 3 territórios melhorados, e quem conquista um território melhorado herda os dados com um nível a menos.
+
+**Mostrar bônus** (<kbd>B</kbd>): liga uma camada com o contorno de cada continente e o valor do bônus, e destaca os polos econômicos. Dá para jogar com ela ligada.
+
 **Vitória**:
 - **Objetivo secreto** (padrão): cada jogador recebe um objetivo sorteado, como dominar dois continentes (às vezes mais um à escolha), dominar uma porcentagem do mapa ou eliminar um adversário. Se outra pessoa eliminar o seu alvo, você passa a ter de dominar metade do mapa. Ganha quem cumprir o objetivo primeiro, no próprio turno.
 - **Conquistar o mundo**: vence quem dominar todos os territórios.

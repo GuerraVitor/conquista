@@ -31,6 +31,41 @@ export function reinforcementsFor(s: GameState, map: GameMap, player: number): n
   return total;
 }
 
+/** Moedas que o jogador recebe no início do turno (soma dos especiais que domina). */
+export function incomeFor(s: GameState, map: GameMap, player: number): number {
+  let total = 0;
+  for (let t = 0; t < map.territoryCount; t++) if (s.owner[t] === player) total += map.income[t];
+  return total;
+}
+
+/** Territórios do jogador com algum upgrade de dado. */
+export function upgradedCount(s: GameState, player: number): number {
+  let n = 0;
+  s.owner.forEach((o, t) => { if (o === player && (s.atkLevel[t] > 0 || s.defLevel[t] > 0)) n++; });
+  return n;
+}
+
+/** Custo do próximo nível, ou null se já está no máximo. */
+export function nextUpgradeCost(level: number): number | null {
+  return level < RULES.upgradeCost.length ? RULES.upgradeCost[level] : null;
+}
+
+/** Motivo pelo qual o upgrade não pode ser comprado agora, ou null se pode. */
+export function upgradeBlocker(s: GameState, territory: number, kind: 'atk' | 'def'): string | null {
+  const me = s.current;
+  if (!['reinforce', 'attack', 'fortify'].includes(s.phase)) return 'não é possível comprar agora';
+  if (s.owner[territory] !== me) return 'só é possível melhorar territórios seus';
+  const level = kind === 'atk' ? s.atkLevel[territory] : s.defLevel[territory];
+  const cost = nextUpgradeCost(level);
+  if (cost === null) return 'esse dado já está no máximo (d12)';
+  if (s.players[me].coins < cost) return `faltam moedas (custa ${cost})`;
+  const alreadyUpgraded = s.atkLevel[territory] > 0 || s.defLevel[territory] > 0;
+  if (!alreadyUpgraded && upgradedCount(s, me) >= RULES.maxUpgradedTerritories) {
+    return `limite de ${RULES.maxUpgradedTerritories} territórios melhorados`;
+  }
+  return null;
+}
+
 export const dieSides = (level: number) => RULES.dieSides[Math.min(level, RULES.dieSides.length - 1)];
 
 /** Territórios inimigos que `from` pode atacar agora. */
@@ -62,7 +97,7 @@ export function newGame(map: GameMap, setups: PlayerSetup[], seed: number, optio
   const winMode = options.winMode ?? 'objective';
   const n = map.territoryCount;
   const holder = { rng: seed >>> 0 };
-  const players: Player[] = setups.map((p, id) => ({ id, name: p.name, color: p.color, kind: p.kind, alive: true, objective: null }));
+  const players: Player[] = setups.map((p, id) => ({ id, name: p.name, color: p.color, kind: p.kind, alive: true, objective: null, coins: 0 }));
   const first = nextInt(holder, players.length);
   if (winMode === 'objective') assignObjectives(holder, map, players);
 
@@ -75,7 +110,7 @@ export function newGame(map: GameMap, setups: PlayerSetup[], seed: number, optio
   });
 
   const s: GameState = {
-    version: 1,
+    version: 2,
     winMode,
     rng: holder.rng,
     players,
@@ -94,7 +129,9 @@ export function newGame(map: GameMap, setups: PlayerSetup[], seed: number, optio
     winner: null,
   };
   s.reinforcements = reinforcementsFor(s, map, first);
-  return { state: s, events: [{ type: 'turnStarted', player: first, round: 1, reinforcements: s.reinforcements }] };
+  const income = incomeFor(s, map, first);
+  s.players[first].coins += income;
+  return { state: s, events: [{ type: 'turnStarted', player: first, round: 1, reinforcements: s.reinforcements, income }] };
 }
 
 // ---- Combate -----------------------------------------------------------------
@@ -241,7 +278,23 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
       s.conquests = 0;
       s.frozen.fill(0);
       s.reinforcements = reinforcementsFor(s, map, next);
-      events.push({ type: 'turnStarted', player: next, round: s.round, reinforcements: s.reinforcements });
+      const income = incomeFor(s, map, next);
+      s.players[next].coins += income;
+      events.push({ type: 'turnStarted', player: next, round: s.round, reinforcements: s.reinforcements, income });
+      break;
+    }
+
+    case 'upgrade': {
+      const { territory, kind } = action;
+      if (territory < 0 || territory >= map.territoryCount) throw new IllegalAction('território inválido');
+      if (kind !== 'atk' && kind !== 'def') throw new IllegalAction('tipo de upgrade inválido');
+      const blocker = upgradeBlocker(s, territory, kind);
+      if (blocker) throw new IllegalAction(blocker);
+      const levels = kind === 'atk' ? s.atkLevel : s.defLevel;
+      const cost = nextUpgradeCost(levels[territory])!;
+      levels[territory]++;
+      s.players[me].coins -= cost;
+      events.push({ type: 'upgraded', player: me, territory, kind, level: levels[territory], cost });
       break;
     }
 

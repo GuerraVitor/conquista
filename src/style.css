@@ -6,6 +6,11 @@ button.primary { background: #2f7de1; border-color: #5b9bff; font-weight: 700; }
 button.primary:hover { background: #3b8bf0; }
 button.secondary { background: #ffffff14; }
 button.secondary:hover { background: #ffffff26; }
+button.toggled { background: #ffc10733; border-color: #ffc107; color: #ffe082; }
+button:disabled { opacity: 0.45; cursor: not-allowed; }
+.coin-text { color: #ffd54f; }
+.shop-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 12px 0 2px; }
+.shop-why { margin: 0 0 6px; text-align: right; }
 input, select { font: inherit; color: #fff; background: #0d1a2e; border: 1px solid #ffffff33; border-radius: 6px; padding: 6px 8px; }
 kbd { font-size: 11px; padding: 1px 5px; border: 1px solid #ffffff55; border-radius: 4px; background: #ffffff14; }
 

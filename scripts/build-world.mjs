@@ -425,6 +425,41 @@ const groups = Object.entries(GROUP_NAMES)
   .map(([id, name]) => ({ id, name, territories: territories.filter((t) => t.group === id).map((t) => t.id) }))
   .filter((g) => g.territories.length > 0);
 
+// Contorno externo e posição do rótulo de cada grupo (camada "Mostrar bônus").
+const territoryUnit = new Map([...unitToTerritory].map(([u, t]) => [t, u]));
+for (const g of groups) {
+  const partIds = g.territories.flatMap((t) => units.get(territoryUnit.get(t)).parts);
+  const geometry = merge(topo, partIds.map((i) => geoms[i]));
+  g.outline = toPolys(projectRings(geometry)).map((p) => p.outer);
+  const largest = geometry.coordinates
+    .map((c) => ({ type: 'Polygon', coordinates: c }))
+    .reduce((a, b) => (geoArea(b) > geoArea(a) ? b : a));
+  g.label = path2d.centroid(largest).map((v) => Math.round(v));
+}
+
+// 9) Territórios especiais ----------------------------------------------------
+// Polos econômicos: os territórios de maior PIB de cada continente (~25% do
+// total, ao menos 1 por continente). A renda (1 a 3 moedas por turno) segue o
+// ranking global de PIB entre os escolhidos.
+const SPECIAL_SHARE = 0.25;
+const gdpOf = new Map(raw.features.map((f) => [f.properties.ADM0_A3, Math.max(0, f.properties.GDP_MD ?? 0)]));
+for (const t of territories) {
+  const u = units.get(territoryUnit.get(t.id));
+  const a3s = new Set(u.parts.map((i) => parts[i]).filter((p) => p.isMain).map((p) => p.a3));
+  t.gdp = [...a3s].reduce((sum, a3) => sum + (gdpOf.get(a3) ?? 0), 0);
+  t.income = 0;
+}
+const specials = [];
+for (const g of groups) {
+  const want = Math.max(1, Math.round(g.territories.length * SPECIAL_SHARE));
+  const ranked = g.territories.map((i) => territories[i]).sort((a, b) => b.gdp - a.gdp);
+  specials.push(...ranked.slice(0, want));
+}
+specials.sort((a, b) => b.gdp - a.gdp);
+specials.forEach((t, i) => { t.income = i < specials.length / 3 ? 3 : i < (2 * specials.length) / 3 ? 2 : 1; });
+for (const t of territories) delete t.gdp;
+console.log(`especiais: ${specials.map((t) => `${t.name} +${t.income}`).join(', ')}`);
+
 const out = { version: 1, width, height, groups, territories, links };
 await mkdir('public/maps', { recursive: true });
 await writeFile(path.resolve('public/maps/world.json'), JSON.stringify(out));
