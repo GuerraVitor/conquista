@@ -30,20 +30,46 @@ const FRAGMENT_NAMES = [
   { a3: 'USA', test: ([lon, lat]) => lon < -130 && lat > 50, name: 'Alasca' },
   { a3: 'FRA', test: ([lon, lat]) => lon < -40 && lat < 10, name: 'Guiana Francesa' },
   { a3: 'IDN', test: ([lon]) => lon > 130, name: 'Papua Ocidental' },
+  { a3: 'FRA', test: ([lon, lat]) => lon > 50 && lon < 60 && lat < -15, name: 'Reunião' },
 ];
 
-// Nome de território com 3+ países: a sub-região, se ela for única no mapa.
-const SUBREGION_NAMES = {
-  'Central America': 'América Central', Caribbean: 'Caribe',
-  'Western Europe': 'Europa Ocidental', 'Northern Europe': 'Europa do Norte',
-  'Southern Europe': 'Europa Meridional', 'Eastern Europe': 'Europa Oriental',
-  'Western Africa': 'África Ocidental', 'Middle Africa': 'África Central',
-  'Eastern Africa': 'África Oriental', 'Northern Africa': 'Norte da África',
-  'Southern Africa': 'África Austral', 'Western Asia': 'Oriente Médio',
-  'Central Asia': 'Ásia Central', 'South-Eastern Asia': 'Sudeste Asiático',
-  'Southern Asia': 'Sul da Ásia', 'Eastern Asia': 'Leste Asiático',
-  Melanesia: 'Melanésia', Micronesia: 'Micronésia', Polynesia: 'Polinésia',
+// Nomes que o Natural Earth repete para países diferentes (por código ADM0_A3).
+const NAME_BY_A3 = { SXM: 'Sint Maarten' };
+
+// O NAME_PT do Natural Earth usa a grafia de Portugal; aqui vai a do Brasil.
+const BR_NAMES = {
+  'Anguilla': 'Anguila',
+  'Arménia': 'Armênia',
+  'Benim': 'Benin',
+  'Chéquia': 'Tchéquia',
+  'Coletividade de São Bartolomeu': 'São Bartolomeu',
+  'Djibouti': 'Djibuti',
+  'Eslovénia': 'Eslovênia',
+  'Estónia': 'Estônia',
+  'Glaciar de Siachen': 'Geleira de Siachen',
+  'Iémen': 'Iêmen',
+  'Ilhas Caimão': 'Ilhas Cayman',
+  'Ilhas Feroe': 'Ilhas Faroé',
+  'Irão': 'Irã',
+  'Letónia': 'Letônia',
+  'Macedónia do Norte': 'Macedônia do Norte',
+  'Madagáscar': 'Madagascar',
+  'Malawi': 'Malaui',
+  'Maurícia': 'Maurício',
+  'Mónaco': 'Mônaco',
+  'Myanmar': 'Mianmar',
+  'Nova Caledónia': 'Nova Caledônia',
+  'Polónia': 'Polônia',
+  'Quénia': 'Quênia',
+  'República da Irlanda': 'Irlanda',
+  'Roménia': 'Romênia',
+  'Sara Ocidental': 'Saara Ocidental',
+  'Territórios australianos do Oceano Índico': 'Territórios Australianos do Oceano Índico',
+  'Turks e Caicos': 'Ilhas Turcas e Caicos',
+  'Vietname': 'Vietnã',
 };
+const brName = (name) => BR_NAMES[name] ?? name;
+
 const fragmentName = (p) => FRAGMENT_NAMES.find((f) => f.a3 === p.a3 && f.test(p.centroid))?.name;
 
 const raw = JSON.parse(await readFile('data/raw/ne_50m_admin_0_countries.geojson', 'utf8'));
@@ -65,7 +91,7 @@ for (const f of raw.features) {
     parts.push({
       id: parts.length,
       a3: p.ADM0_A3,
-      name: p.NAME_PT || p.NAME,
+      name: NAME_BY_A3[p.ADM0_A3] ?? brName(p.NAME_PT || p.NAME),
       continent: p.CONTINENT,
       subregion: p.SUBREGION,
       isMain,
@@ -294,19 +320,24 @@ for (const u of units.values()) {
   const geometry = merge(topo, u.parts.map((i) => geoms[i]));
   const polys = toPolys(projectRings(geometry));
   if (polys.length === 0) continue;
-  // Nome: país de maior área; se for um fragmento conhecido, usa o nome dele.
-  const biggest = memberParts.reduce((a, b) => (b.area > a.area ? b : a));
-  let name = biggest.name;
-  if (!biggest.isMain) name = fragmentName(biggest) ?? `${biggest.name} (ilhas)`;
-  const countries = [...new Set(memberParts.sort((a, b) => b.area - a.area).map((p) => p.name))];
-  // Sub-região dominante (por área), usada como nome se houver 3+ países.
-  const subArea = new Map();
-  for (const p of memberParts) subArea.set(p.subregion, (subArea.get(p.subregion) ?? 0) + p.area);
-  const subregion = [...subArea].sort((a, b) => b[1] - a[1])[0][0];
+  // Países do território, do maior para o menor (somando todas as partes de cada um).
   const byCountry = new Map();
-  for (const p of memberParts) byCountry.set(p.a3, (byCountry.get(p.a3) ?? 0) + p.area);
-  const share = Math.max(...byCountry.values()) / u.area;
-  const multi = countries.length >= 3 || (countries.length >= 2 && share < 0.6);
+  for (const p of memberParts) {
+    const c = byCountry.get(p.a3) ?? { name: p.name, area: 0, parts: [] };
+    c.area += p.area;
+    c.parts.push(p);
+    byCountry.set(p.a3, c);
+  }
+  // País presente só por um fragmento (ex.: Alasca, Guiana Francesa) leva o nome do fragmento.
+  for (const c of byCountry.values()) {
+    if (c.parts.some((p) => p.isMain)) continue;
+    const biggestPart = c.parts.reduce((a, b) => (b.area > a.area ? b : a));
+    c.name = fragmentName(biggestPart) ?? `${c.name} (ilhas)`;
+  }
+  const ranked = [...byCountry.values()].sort((a, b) => b.area - a.area);
+  const countries = ranked.map((c) => c.name);
+  // Nome do território: o maior país.
+  const name = ranked[0].name;
   // Rótulo: centróide do maior polígono.
   const largestPoly = geometry.coordinates
     .map((c) => ({ type: 'Polygon', coordinates: c }))
@@ -314,17 +345,11 @@ for (const u of units.values()) {
   const label = path2d.centroid(largestPoly).map((v) => Math.round(v));
   const id = territories.length;
   unitToTerritory.set(u.id, id);
-  territories.push({ id, name, group: u.group, countries, areaKm2: Math.round(u.area), label, polys, subregion, multi });
+  territories.push({ id, name, group: u.group, countries, areaKm2: Math.round(u.area), label, polys });
 }
 
-// Territórios de vários países ganham o nome da sub-região, se ela não se repetir.
-const subCount = new Map();
-for (const t of territories) if (t.multi) subCount.set(t.subregion, (subCount.get(t.subregion) ?? 0) + 1);
-for (const t of territories) {
-  if (t.multi && subCount.get(t.subregion) === 1 && SUBREGION_NAMES[t.subregion]) t.name = SUBREGION_NAMES[t.subregion];
-  delete t.subregion;
-  delete t.multi;
-}
+const dupNames = territories.map((t) => t.name).filter((n, i, all) => all.indexOf(n) !== i);
+if (dupNames.length) console.warn(`aviso: nomes repetidos: ${dupNames.join(', ')}`);
 
 // 7) Ligações (terra e mar) ---------------------------------------------------
 const links = [];
