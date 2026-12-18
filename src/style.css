@@ -1,0 +1,19 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #0a1626; color: #eef2f7; font-family: system-ui, sans-serif; }
+#map { position: fixed; inset: 0; }
+#topbar {
+  position: fixed; top: 0; left: 0; right: 0; display: flex; align-items: baseline; gap: 16px;
+  padding: 10px 18px; background: linear-gradient(#0a1626ee, #0a162600); pointer-events: none;
+}
+#topbar h1 { margin: 0; font-size: 22px; letter-spacing: 0.08em; text-transform: uppercase; }
+#status { font-size: 13px; opacity: 0.75; }
+#panel {
+  position: fixed; top: 60px; right: 16px; width: 280px; max-height: calc(100% - 80px); overflow: auto;
+  padding: 14px 16px; background: #101e33e8; border: 1px solid #ffffff22; border-radius: 10px; font-size: 14px;
+}
+#panel h2 { margin: 0 0 2px; font-size: 20px; }
+#panel h3 { margin: 14px 0 6px; font-size: 14px; }
+#panel .group { margin: 0 0 10px; opacity: 0.7; }
+#panel ul { margin: 0; padding-left: 18px; }
+#panel li.land::marker { color: #ffd54a; }
+#panel li.sea::marker { color: #5fd3ff; }
