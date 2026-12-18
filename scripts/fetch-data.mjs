@@ -21,7 +21,12 @@ const FILES = [
     url: 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_populated_places_simple.geojson',
   },
   {
-    // Relevo sombreado + cobertura vegetal, 1:50m (equiretangular)
+    // Cordilheiras e desertos (montanhas e areia do fundo ilustrado)
+    name: 'ne_10m_geography_regions_polys.geojson',
+    url: 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_10m_geography_regions_polys.geojson',
+  },
+  {
+    // Relevo sombreado + cobertura vegetal, 1:50m (equiretangular): base dos biomas
     name: 'NE1_50M_SR_W.zip',
     url: 'https://naciscdn.org/naturalearth/50m/raster/NE1_50M_SR_W.zip',
     unzip: true,

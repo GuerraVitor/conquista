@@ -9,6 +9,7 @@ import type { MapConfig } from '../map/generate';
 import type { MapView } from '../map/MapView';
 import type { MapData } from '../map/types';
 import { $, esc, hex, hideModal, showModal } from './dom';
+import { TurnLog } from './TurnLog';
 
 const SAVE_KEY = 'conquista.save.v2';
 const FAST_KEY = 'conquista.fastBots';
@@ -25,7 +26,14 @@ const BOT_DELAY: Record<Action['type'], number> = {
 export interface SavedGame {
   config: MapConfig;
   state: GameState;
+  /** Tempo por turno em segundos (0 = sem limite). */
+  turnSeconds?: number;
 }
+
+/** Espaço dos painéis laterais (px), para enquadrar o mapa entre eles. */
+const PANEL_LEFT = 274;
+const PANEL_RIGHT = 352;
+const PANEL_RIGHT_COLLAPSED = 64;
 
 export function loadSave(): SavedGame | null {
   try {
@@ -52,8 +60,11 @@ const PHASE_LABEL: Record<GameState['phase'], string> = {
 
 export class GameScreen {
   private selected: number | null = null;
-  private logLines: string[] = [];
+  private turnLog: TurnLog;
   private botTimer = 0;
+  /** Fim do tempo do turno (ms, relógio do navegador); 0 = sem cronômetro rodando. */
+  private deadline = 0;
+  private clockTimer = 0;
   private fast = localStorage.getItem(FAST_KEY) === '1';
   private overlay = localStorage.getItem(OVERLAY_KEY) === '1';
   /** Modo loja: clicar num território seu abre a compra de dados. */
@@ -67,18 +78,26 @@ export class GameScreen {
     private view: MapView,
     private state: GameState,
     private onNewGame: () => void,
+    private turnSeconds = 0,
   ) {
     $('players').hidden = false;
-    $('log').innerHTML = '';
-    $('log').hidden = true;
+    this.turnLog = new TurnLog(map, () => { this.applyInsets(); this.view.fitToScreen(); });
+    this.turnLog.start(state);
+    this.applyInsets();
+    this.view.fitToScreen();
     window.addEventListener('keydown', this.onKey);
     this.view.setGroupBonuses(this.gm.groups);
     this.view.setBonusOverlay(this.overlay);
+    this.clockTimer = window.setInterval(() => this.tickClock(), 250);
     this.render();
     // Partida salva no meio de uma conquista: reabre a escolha de ocupação.
-    if (state.phase === 'occupy' && !this.isBotTurn()) this.askOccupy();
+    if (state.phase === 'occupy' && !this.isBotTurn()) { this.startClock(); this.askOccupy(); }
     else this.announceTurn();
     this.scheduleBot();
+  }
+
+  private applyInsets() {
+    this.view.setInsets(PANEL_LEFT, this.turnLog.isCollapsed ? PANEL_RIGHT_COLLAPSED : PANEL_RIGHT);
   }
 
   private isBotTurn() {
@@ -174,8 +193,9 @@ export class GameScreen {
       const { state, events } = applyAction(this.state, this.gm, action);
       this.state = state;
       if (state.phase === 'over') clearSave();
-      else localStorage.setItem(SAVE_KEY, JSON.stringify({ config: this.config, state } satisfies SavedGame));
+      else localStorage.setItem(SAVE_KEY, JSON.stringify({ config: this.config, state, turnSeconds: this.turnSeconds } satisfies SavedGame));
       this.render();
+      this.turnLog.record(action, events, state);
       this.handleEvents(events);
       if (state.phase === 'occupy' && !this.isBotTurn()) this.askOccupy();
       if (state.phase === 'over') this.showVictory();
@@ -211,37 +231,71 @@ export class GameScreen {
 
   private handleEvents(events: GameEvent[]) {
     const s = this.state;
-    const tn = (t: number) => esc(this.map.territories[t].name);
-    const pn = (p: number) => `<b style="color:${hex(s.players[p].color)}">${esc(s.players[p].name)}</b>`;
-    const dice = (vals: number[], sides: number) => vals.map((v) => `<span class="die" title="d${sides}">${v}</span>`).join('');
     for (const e of events) {
       switch (e.type) {
         case 'battle':
-          this.log(`${pn(e.attacker)} ${tn(e.from)} → ${tn(e.to)} ${dice(e.atkDice, e.atkSides)} × ${dice(e.defDice, e.defSides)} <small>(−${e.atkLoss} / −${e.defLoss})</small>`);
           this.view.pulse(e.to);
           break;
-        case 'conquered':
-          this.log(`${pn(e.player)} conquistou <b>${tn(e.territory)}</b>!`);
-          break;
         case 'eliminated':
-          this.log(`☠ ${pn(e.player)} foi eliminado por ${pn(e.by)}.`);
           if (s.players[e.player].kind === 'human' && s.phase !== 'over') this.humanEliminated(e.player);
           break;
         case 'upgraded':
-          this.log(`${pn(e.player)} comprou <b>d${dieSides(e.level)}</b> de ${e.kind === 'atk' ? 'ataque' : 'defesa'} em ${tn(e.territory)} <small>(−${e.cost} ◉)</small>`);
           this.view.pulse(e.territory);
           break;
         case 'turnStarted':
-          this.log(`<hr>Rodada ${e.round}: vez de ${pn(e.player)} (+${e.reinforcements} exércitos${e.income ? `, +${e.income} ◉` : ''})`);
           this.shopMode = false;
+          this.deadline = 0;
           this.select(null);
           this.announceTurn();
           break;
-        case 'won':
-          this.log(`🏆 ${pn(e.player)} venceu${e.reason === 'objective' ? ' cumprindo o objetivo' : ' conquistando todos os territórios'}!`);
-          break;
       }
     }
+  }
+
+  // ---- Tempo por turno --------------------------------------------------------
+
+  /** Liga o cronômetro do turno de um humano (se houver limite). */
+  private startClock() {
+    if (!this.turnSeconds || this.isBotTurn() || this.state.phase === 'over') { this.deadline = 0; return; }
+    this.deadline = Date.now() + this.turnSeconds * 1000;
+    this.renderTopbar();
+  }
+
+  private tickClock() {
+    const el = document.getElementById('clock');
+    if (!this.deadline) return;
+    const left = Math.max(0, this.deadline - Date.now());
+    if (el) {
+      const sec = Math.ceil(left / 1000);
+      el.textContent = `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+      el.classList.toggle('low', sec <= 15);
+      const bar = document.getElementById('clockbar');
+      if (bar) bar.style.width = `${(left / (this.turnSeconds * 1000)) * 100}%`;
+    }
+    if (left === 0) this.timeUp();
+  }
+
+  /** Tempo esgotado: reforços restantes são posicionados e o turno acaba. */
+  private timeUp() {
+    this.deadline = 0;
+    const me = this.state.current;
+    if (!$('modal').hidden) hideModal();
+    this.shopMode = false;
+    this.select(null);
+    this.turnLog.markTimeout();
+    for (let guard = 0; guard < 1000; guard++) {
+      const s = this.state;
+      if (s.phase === 'over' || s.current !== me) break;
+      let action: Action;
+      if (s.phase === 'reinforce') {
+        const bot = botAction(s, this.gm);
+        action = bot.type === 'place' ? bot : { type: 'place', territory: territoriesOf(s, me)[0], count: s.reinforcements };
+      } else if (s.phase === 'occupy') action = { type: 'occupy', count: s.occupy!.min };
+      else if (s.phase === 'attack') action = { type: 'endAttack' };
+      else action = { type: 'endTurn' };
+      if (!this.dispatch(action)) break;
+    }
+    this.flash('⏰ Tempo esgotado: o turno passou para o próximo jogador.');
   }
 
   private select(t: number | null) {
@@ -255,7 +309,7 @@ export class GameScreen {
     const s = this.state;
     if (s.phase === 'over' || this.isBotTurn()) return;
     // Só faz sentido "passar a vez" quando há mais de um humano vivo.
-    if (s.players.filter((x) => x.alive && x.kind === 'human').length < 2) return;
+    if (s.players.filter((x) => x.alive && x.kind === 'human').length < 2) { this.startClock(); return; }
     const p = s.players[s.current];
     const m = showModal(`
       <h2><span class="chip big" style="background:${hex(p.color)}"></span> Vez de ${esc(p.name)}</h2>
@@ -263,7 +317,7 @@ export class GameScreen {
       ${s.winMode === 'objective' ? '<p class="hint">Só você deve ver seu objetivo: use o botão "Meu objetivo".</p>' : ''}
       <div class="buttons"><button id="go" class="primary">Jogar</button></div>`);
     const go = m.querySelector<HTMLButtonElement>('#go')!;
-    go.onclick = () => hideModal();
+    go.onclick = () => { hideModal(); this.startClock(); };
     go.focus();
   }
 
@@ -439,10 +493,30 @@ export class GameScreen {
       : this.shopMode
         ? 'Loja: clique num território seu para comprar dados melhores. <kbd>Esc</kbd> sai da loja.'
         : hints[s.phase];
+    // Etapas do turno, com a atual em destaque (a ocupação faz parte do ataque).
+    const steps: GameState['phase'][] = ['reinforce', 'attack', 'fortify'];
+    const now = s.phase === 'occupy' ? 'attack' : s.phase;
+    const nowIdx = steps.indexOf(now);
+    const stepsHtml = s.phase === 'over'
+      ? `<span class="step now">${PHASE_LABEL.over}</span>`
+      : steps.map((st, i) => `<span class="step ${i < nowIdx ? 'done' : i === nowIdx ? 'now' : ''}">${i + 1}. ${PHASE_LABEL[st]}</span>`).join('<span class="sep">›</span>');
+    const clock = this.deadline
+      ? `<div class="clock" title="Tempo restante no turno"><span id="clock">–:––</span><div class="clockbar"><div id="clockbar"></div></div></div>`
+      : '';
     $('turn').innerHTML = `
-      <span class="chip big" style="background:${hex(p.color)}"></span>
-      <div><div class="who">${esc(p.name)}${bot ? '<span class="bot-tag">BOT</span>' : ''} <small>· Rodada ${s.round} · ${PHASE_LABEL[s.phase]}</small></div>
-      <div class="hint">${hint}</div></div>`;
+      <div class="banner" style="--pc:${hex(p.color)}">
+        <span class="chip big" style="background:${hex(p.color)}"></span>
+        <div class="who-block">
+          <div class="who">${esc(p.name)}${bot ? '<span class="bot-tag">BOT</span>' : ''}</div>
+          <div class="sub">Rodada ${s.round}${bot && s.phase !== 'over' ? ' · jogando…' : ''}</div>
+        </div>
+        <div class="steps">${stepsHtml}</div>
+        ${clock}
+      </div>`;
+    this.tickClock();
+    const hintEl = $('hint');
+    hintEl.innerHTML = hint;
+    hintEl.hidden = !hint || (bot && s.phase !== 'over');
 
     const actions = $('actions');
     const btn = (id: string, label: string, cls = 'primary') => `<button id="${id}" class="${cls}">${label}</button>`;
@@ -492,19 +566,10 @@ export class GameScreen {
     $('players').innerHTML = `${objectiveBox}<h3>Jogadores</h3><ul class="plist">${rows}</ul><h3>Bônus por ${this.noun(false)}</h3><ul class="bonus">${bonuses}</ul>`;
   }
 
-  private log(html: string) {
-    this.logLines.push(html);
-    if (this.logLines.length > 80) this.logLines.shift();
-    const el = $('log');
-    el.hidden = false;
-    el.innerHTML = this.logLines.map((l) => `<div>${l}</div>`).join('');
-    el.scrollTop = el.scrollHeight;
-  }
-
   private flashTimer = 0;
   private flash(msg: string) {
-    const el = $('turn').querySelector('.hint');
-    if (!el) return;
+    const el = $('hint');
+    el.hidden = false;
     el.innerHTML = `<span class="warn">${esc(msg)}</span>`;
     clearTimeout(this.flashTimer);
     this.flashTimer = window.setTimeout(() => this.renderTopbar(), 2200);
@@ -533,6 +598,9 @@ export class GameScreen {
   destroy() {
     this.destroyed = true;
     $('tooltip').hidden = true;
+    $('hint').hidden = true;
+    $('log').hidden = true;
+    clearInterval(this.clockTimer);
     clearTimeout(this.botTimer);
     clearTimeout(this.flashTimer);
     window.removeEventListener('keydown', this.onKey);

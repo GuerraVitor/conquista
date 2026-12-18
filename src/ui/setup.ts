@@ -11,7 +11,12 @@ export interface SetupResult {
   players: PlayerSetup[];
   winMode: WinMode;
   config: MapConfig;
+  /** Tempo por turno em segundos (0 = sem limite). */
+  turnSeconds: number;
 }
+
+const TURN_KEY = 'conquista.turnSeconds';
+const TURN_OPTIONS: [number, string][] = [[0, 'Sem limite'], [60, '1 min'], [90, '1 min 30 s'], [120, '2 min'], [180, '3 min'], [300, '5 min']];
 
 export interface SetupOptions {
   atlas: Atlas;
@@ -64,6 +69,7 @@ export function showSetup(opts: SetupOptions): Promise<SetupResult | 'continue'>
   return new Promise((resolve) => {
     let count = 4;
     let winMode: WinMode = 'objective';
+    let turnSeconds = Number(localStorage.getItem(TURN_KEY) ?? 0) || 0;
     const kinds: PlayerKind[] = Array.from({ length: RULES.maxPlayers }, (_, i) => (i === 0 ? 'human' : 'bot'));
     const names = kinds.map((k, i) => defaultName(k, i));
     const colors = PLAYER_COLORS.map((_, i) => i);
@@ -165,6 +171,9 @@ export function showSetup(opts: SetupOptions): Promise<SetupResult | 'continue'>
               <option value="domination" ${winMode === 'domination' ? 'selected' : ''}>Conquistar tudo</option>
             </select>
           </label>
+          <label class="field">Tempo por turno
+            <select id="turnsec">${TURN_OPTIONS.map(([v, l]) => `<option value="${v}" ${v === turnSeconds ? 'selected' : ''}>${l}</option>`).join('')}</select>
+          </label>
         </div>
         <div id="rows">${rows}</div>
         <p class="hint">Os humanos jogam neste computador, um de cada vez. O mapa ao fundo mostra o recorte escolhido.</p>
@@ -229,6 +238,10 @@ export function showSetup(opts: SetupOptions): Promise<SetupResult | 'continue'>
       m.querySelector<HTMLSelectElement>('#winmode')!.onchange = (e) => {
         winMode = (e.target as HTMLSelectElement).value as WinMode;
       };
+      m.querySelector<HTMLSelectElement>('#turnsec')!.onchange = (e) => {
+        turnSeconds = Number((e.target as HTMLSelectElement).value);
+        localStorage.setItem(TURN_KEY, String(turnSeconds));
+      };
       m.querySelectorAll<HTMLInputElement>('[data-name]').forEach((el) => {
         el.oninput = () => { names[Number(el.dataset.name)] = el.value; };
       });
@@ -265,7 +278,7 @@ export function showSetup(opts: SetupOptions): Promise<SetupResult | 'continue'>
         clearTimeout(previewTimer);
         localStorage.setItem(CONFIG_KEY, JSON.stringify(config()));
         hideModal();
-        resolve({ players, winMode, config: config() });
+        resolve({ players, winMode, config: config(), turnSeconds });
       };
     };
     render();

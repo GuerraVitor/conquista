@@ -10,7 +10,7 @@
     "test": "vitest run",
     "maps:fetch": "node scripts/fetch-data.mjs",
     "maps:build": "node --max-old-space-size=8192 scripts/build-atlas.mjs",
-    "maps:relief": "node --max-old-space-size=8192 scripts/build-relief.mjs"
+    "maps:style": "node --max-old-space-size=12000 scripts/build-style.mjs"
   },
   "dependencies": {
     "d3-geo": "^3.1.2",

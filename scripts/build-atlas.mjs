@@ -11,7 +11,7 @@ import { presimplify, simplify } from 'topojson-simplify';
 import { makeProjection } from './lib/projection.mjs';
 
 const EARTH_KM = 6371;
-const MIN_PART_KM2 = 400;       // partes (ilhas) menores somem, exceto a maior de cada unidade
+const MIN_PART_KM2 = 1000;      // partes (ilhas) menores somem, exceto a maior de cada unidade
 const NEAR_KM = 1500;           // busca de vizinhos por mar
 const NEAR_K = 8;               // quantos vizinhos por mar guardar por unidade
 const SAMPLE_KM = 20;           // espaçamento das amostras de borda

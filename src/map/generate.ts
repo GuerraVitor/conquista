@@ -4,7 +4,21 @@
 import { feature, merge, mesh } from 'topojson-client';
 import type { MultiPolygon, Polygon } from 'geojson';
 import { CONTINENT_NAMES, SUBREGION_NAMES, type Atlas } from './atlas';
+import { smoothTopology, WORLD_LEVEL_MIN_KM2, type DetailLevel } from './smooth';
 import type { Group, Link, MapData, Poly, Territory } from './types';
+
+/** Atlas com a topologia suavizada para um nível de detalhe (em cache). */
+const smoothCache = new WeakMap<Atlas, Map<DetailLevel, Atlas>>();
+export function smoothedAtlas(atlas: Atlas, level: DetailLevel): Atlas {
+  let byLevel = smoothCache.get(atlas);
+  if (!byLevel) smoothCache.set(atlas, (byLevel = new Map()));
+  let hit = byLevel.get(level);
+  if (!hit) {
+    hit = { ...atlas, topology: smoothTopology(atlas.topology as never, level) as Atlas['topology'] };
+    byLevel.set(level, hit);
+  }
+  return hit;
+}
 
 export type MapScope =
   | { kind: 'world' }
@@ -340,6 +354,42 @@ function borderSamples(polys: Poly[], step: number): number[] {
   return out;
 }
 
+/** Quantas unidades usam cada arco (1 = litoral), em cache por topologia. */
+const arcUseCache = new WeakMap<object, Uint8Array>();
+function arcUse(geo: Atlas): Uint8Array {
+  let hit = arcUseCache.get(geo.topology);
+  if (!hit) {
+    const use = new Uint8Array(geo.topology.arcs.length);
+    const walk = (a: unknown) => {
+      if (typeof a === 'number') { const i = a < 0 ? ~a : a; use[i] = Math.min(255, use[i] + 1); } else if (Array.isArray(a)) a.forEach(walk);
+    };
+    for (const g of geo.topology.objects.units.geometries) walk((g as { arcs?: unknown }).arcs);
+    arcUseCache.set(geo.topology, (hit = use));
+  }
+  return hit;
+}
+
+/** Amostras só do litoral das unidades (rotas marítimas partem da costa). */
+function coastSamples(geo: Atlas, units: number[], step: number): number[] {
+  const use = arcUse(geo);
+  const arcs = geo.topology.arcs as unknown as number[][][];
+  const out: number[] = [];
+  const seen = new Set<number>();
+  const walk = (a: unknown) => {
+    if (Array.isArray(a)) { a.forEach(walk); return; }
+    if (typeof a !== 'number') return;
+    const i = a < 0 ? ~a : a;
+    if (use[i] !== 1 || seen.has(i)) return;
+    seen.add(i);
+    let lx = Infinity, ly = Infinity;
+    for (const [x, y] of arcs[i]) {
+      if (Math.hypot(x - lx, y - ly) >= step) { out.push(x, y); lx = x; ly = y; }
+    }
+  };
+  for (const u of units) walk((geo.topology.objects.units.geometries[u] as { arcs?: unknown }).arcs);
+  return out;
+}
+
 // ---- Geração -----------------------------------------------------------------
 
 export function generateMap(atlas: Atlas, config: MapConfig): MapData {
@@ -348,6 +398,9 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
   const inScope = new Set(units);
   const target = targetCount(atlas, config);
   const U = atlas.units;
+  // Recortes grandes usam contornos mais simples (e o fundo em meia resolução).
+  const level: DetailLevel = units.reduce((s, u) => s + U[u].area, 0) > WORLD_LEVEL_MIN_KM2 ? 'world' : 'detail';
+  const geo = smoothedAtlas(atlas, level);
 
   // País "efetivo" de cada unidade: microestados passam a contar como o vizinho.
   const countryArea = new Map<string, number>();
@@ -434,7 +487,7 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
   const weights: number[] = [];
   const countryName = (a3: string) => atlas.countries[a3]?.name ?? a3;
   for (const c of list) {
-    const polys = unionPolys(atlas, c.units);
+    const polys = unionPolys(geo, c.units);
     if (polys.length === 0) continue;
     const id = territories.length;
     for (const u of c.units) unitTerritory.set(u, id);
@@ -501,8 +554,26 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
   const avgKm = Math.sqrt(territories.reduce((s, t) => s + t.areaKm2, 0) / territories.length);
   const seaPx = Math.max(60, Math.min(SEA_ROUTE_KM, avgKm)) * pxPerKm;
   const boxes = territories.map((t) => bbox(t.polys));
-  // Amostras de borda espaçadas conforme o alcance das rotas (precisão ~1/6 dele).
-  const samples = territories.map((t) => borderSamples(t.polys, Math.max(3, seaPx / 6)));
+  // Amostras do litoral, espaçadas conforme o alcance das rotas (precisão ~1/6 dele).
+  // Para garantir a conexão de tudo, há também as amostras de toda a borda.
+  const step = Math.max(3, seaPx / 6);
+  const unitsOf = territories.map(() => [] as number[]);
+  for (const [u, t] of unitTerritory) unitsOf[t].push(u);
+  const coast = unitsOf.map((us) => coastSamples(geo, us, step));
+  const whole = territories.map((t) => borderSamples(t.polys, step));
+  let samples = coast;
+  /** Rota que passa por cima de terra (de algum território do recorte). */
+  const crossesLand = (pa: [number, number], pb: [number, number]) => {
+    for (const k of [0.2, 0.35, 0.5, 0.65, 0.8]) {
+      const x = pa[0] + (pb[0] - pa[0]) * k, y = pa[1] + (pb[1] - pa[1]) * k;
+      for (let t = 0; t < territories.length; t++) {
+        const [x0, y0, x1, y1] = boxes[t];
+        if (x < x0 || x > x1 || y < y0 || y > y1) continue;
+        if (territories[t].polys.some((p) => pointInRing(x, y, p.outer) && !p.holes.some((h) => pointInRing(x, y, h)))) return true;
+      }
+    }
+    return false;
+  };
   // Enquadramento: a maior parte de cada território (ilhas distantes não esticam o mapa).
   const bounds = territories.map((t) => bbox([t.polys[0]]))
     .reduce((a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])]);
@@ -543,23 +614,31 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
     for (let j = i + 1; j < territories.length; j++) {
       if (linkSet.has(key(i, j))) continue;
       const c = closest(i, j, seaPx);
-      if (c.d <= seaPx) addLink({ a: i, b: j, type: 'sea', pts: [c.pa, c.pb], ...(c.wrap ? { wrap: true } : {}) });
+      if (c.d > seaPx) continue;
+      if (!c.wrap && crossesLand(c.pa, c.pb)) continue;
+      addLink({ a: i, b: j, type: 'sea', pts: [c.pa, c.pb], ...(c.wrap ? { wrap: true } : {}) });
     }
   }
-  // Garante que todos os territórios se alcançam: liga componentes pela rota mais curta.
+  // Garante que todos os territórios se alcançam: liga componentes pela rota mais curta
+  // (pelo litoral se der; senão, por qualquer ponto da borda).
   for (;;) {
     const comp = components(territories.length, links);
     const nComp = Math.max(...comp) + 1;
     if (nComp <= 1) break;
-    let best: { i: number; j: number; c: ReturnType<typeof closest> } | null = null;
-    for (let i = 0; i < territories.length; i++) {
-      if (comp[i] !== 0) continue;
-      for (let j = 0; j < territories.length; j++) {
-        if (comp[j] === 0) continue;
-        const c = closest(i, j, best ? best.c.d : Infinity);
-        if (!best || c.d < best.c.d) best = { i, j, c };
+    let best = null as { i: number; j: number; c: ReturnType<typeof closest> } | null;
+    for (const s of [coast, whole]) {
+      samples = s;
+      for (let i = 0; i < territories.length; i++) {
+        if (comp[i] !== 0) continue;
+        for (let j = 0; j < territories.length; j++) {
+          if (comp[j] === 0) continue;
+          const c = closest(i, j, best ? best.c.d : Infinity);
+          if (Number.isFinite(c.d) && (!best || c.d < best.c.d)) best = { i, j, c };
+        }
       }
+      if (best) break;
     }
+    samples = coast;
     if (!best) break;
     addLink({ a: best.i, b: best.j, type: 'sea', pts: [best.c.pa, best.c.pb], ...(best.c.wrap ? { wrap: true } : {}) });
   }
@@ -571,12 +650,12 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
   // Fronteiras entre territórios e contorno de cada grupo, direto da topologia.
   // Território de cada lado: fronteira quando muda (ou no litoral, a === b).
   const terrOf = (u: number) => unitTerritory.get(u);
-  const borders = borderLines(atlas, (a, b) =>
+  const borders = borderLines(geo, (a, b) =>
     (terrOf(a) !== undefined || terrOf(b) !== undefined) && (a === b || terrOf(a) !== terrOf(b)));
   for (const g of groups) {
     const groupOf = (u: number) => (terrOf(u) === undefined ? undefined : territories[terrOf(u)!].group);
     // Contorno do grupo: linhas com o grupo de um lado e outra coisa (ou o mar) do outro.
-    g.outline = borderLines(atlas, (a, b) =>
+    g.outline = borderLines(geo, (a, b) =>
       (groupOf(a) === g.id || groupOf(b) === g.id) && (a === b || groupOf(a) !== groupOf(b)));
     // Rótulo: no território mais perto do centro do grupo (ponderado pela área).
     let cx = 0, cy = 0, total = 0;
@@ -606,6 +685,7 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
     version: 2,
     width: atlas.width,
     height: atlas.height,
+    detail: level === 'detail',
     bounds: [bounds[0] - margin, bounds[1] - margin, bounds[2] + margin, bounds[3] + margin],
     groupNoun,
     groups,

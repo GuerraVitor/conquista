@@ -44,6 +44,8 @@ export interface MapData {
   height: number;
   /** Retângulo ocupado pelo recorte [x0, y0, x1, y1], com margem. */
   bounds?: [number, number, number, number];
+  /** Contornos e fundo em resolução cheia (recortes) ou meia (mapas grandes). */
+  detail?: boolean;
   /** Como chamar os grupos de bônus: "continente" ou "região". */
   groupNoun?: string;
   groups: Group[];

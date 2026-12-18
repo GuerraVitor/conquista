@@ -26,7 +26,7 @@ async function start() {
     onBackgroundClick: () => screen?.handleBackground(),
     onHover: (id) => screen?.handleHover(id),
   });
-  await view.init(`${BASE}maps/relief/`);
+  await view.init(`${BASE}maps/base/`, `${BASE}maps/symbols.json`);
 
   // Mapas gerados ficam em cache: a pré-visualização e a partida usam o mesmo.
   const cache = new Map<string, MapData>();
@@ -47,23 +47,25 @@ async function start() {
     screen = null;
     $('players').hidden = true;
     $('log').hidden = true;
+    $('hint').hidden = true;
     $('actions').innerHTML = '';
     $('turn').textContent = 'Nova partida';
     const saved = loadSave();
     const choice = await showSetup({
       atlas,
       canContinue: saved !== null,
-      onPreview: (config) => view.setMap(mapFor(config), false, SETUP_INSET),
+      onPreview: (config) => view.setMap(mapFor(config), { interactive: false, insetRight: SETUP_INSET }),
     });
     const config = choice === 'continue' ? saved!.config : choice.config;
     const map = mapFor(config);
     const gm = toGameMap(map);
     const state = choice === 'continue' ? saved!.state : newGame(gm, choice.players, makeSeed(), { winMode: choice.winMode }).state;
+    const turnSeconds = choice === 'continue' ? saved!.turnSeconds ?? 0 : choice.turnSeconds;
     view.setMap(map);
-    screen = new GameScreen(config, map, gm, view, state, menu);
+    screen = new GameScreen(config, map, gm, view, state, menu, turnSeconds);
     if (import.meta.env.DEV) {
       // Gancho de depuração para testes automatizados no navegador.
-      Object.assign(window, { __dbg: { state: () => screen?.snapshot, pos: (t: number) => view.territoryScreenPos(t), adj: (t: number) => gm.adjacency[t], gm, map } });
+      Object.assign(window, { __dbg: { state: () => screen?.snapshot, pos: (t: number) => view.territoryScreenPos(t), adj: (t: number) => gm.adjacency[t], gm, map, view } });
     }
   };
   await menu();

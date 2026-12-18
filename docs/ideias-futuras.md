@@ -2,11 +2,13 @@
 
 Pedidos para fazer **só depois que todas as fases do plano estiverem concluídas**. Nada daqui deve ser implementado antes disso.
 
-## Estilo visual ilustrado (substituir o relevo realista)
+_(nenhum pedido pendente)_
 
-- Trocar a imagem de relevo fotográfica por um mapa estilizado, tipo mapa de jogo de tabuleiro ilustrado, legível de longe.
-- Manter a projeção de área igual (Equal Earth), para que os territórios continuem com o tamanho real.
-- Representar montanhas com símbolos de montanha (ícones repetidos sobre as cordilheiras: Andes, Himalaia, Rochosas, Alpes etc.), a partir de dados públicos de elevação.
-- Representar florestas com símbolos de árvores (Amazônia, Congo, taiga, florestas temperadas), a partir de dados públicos de cobertura vegetal; desertos, gelo e campos com cores/texturas próprias.
-- Mostrar os grandes pontos turísticos do mundo como ícones no mapa (ex.: Cristo Redentor, Torre Eiffel, Pirâmides de Gizé, Grande Muralha, Taj Mahal, Estátua da Liberdade, Machu Picchu, Coliseu, Ópera de Sydney), com o tamanho dos ícones se ajustando ao zoom.
-- Gerar os símbolos no script de build do mapa (posições pré-calculadas em JSON) e desenhar no PixiJS, para funcionar em qualquer recorte de mapa.
+## Já feitas
+
+Adiantadas a pedido, antes da fase 6:
+
+- **Estilo visual ilustrado**: fundo pintado por bioma (gelo, tundra, deserto, campo seco, campo, florestas, rocha) a partir do raster Natural Earth; mar estilizado com faixa rasa e ondulações; símbolos de montanha nas cordilheiras, árvores nas florestas e dunas nos desertos, em vários níveis de zoom; 22 pontos turísticos como ícones, com tamanho ajustado ao zoom. Tudo pré-calculado em `scripts/build-style.mjs`.
+- **Contornos suavizados**: Douglas-Peucker + Chaikin nos arcos da topologia (`src/map/smooth.ts`), com nível mais simples para mapas grandes; ilhas abaixo de 1.000 km² removidas.
+- **Registro de jogadas e indicador de vez**: painel lateral recolhível com um resumo por turno (dados de ataque e defesa lado a lado, com o tipo de dado e as perdas); indicador grande de quem joga, fase e rodada; tempo por turno opcional com contagem regressiva.
+- **Nomes sem sobreposição**: os nomes mudam de posição, quebram em duas linhas, diminuem ou somem até haver espaço; marcadores próximos se afastam e a moeda muda de lado; os rótulos de continente também desviam dos marcadores.
