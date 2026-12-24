@@ -933,6 +933,9 @@ export class MapView {
         ]) {
           const b = box(cx, cy, w, h);
           if (obstacles.some((o) => hit(b, o)) || placed.some((o) => hit(b, o))) continue;
+          // Sobre a peça de outro, o nome pareceria ser dela.
+          const over = [-0.4, -0.2, 0, 0.2, 0.4].filter((k) => this.shapeAt((cx + w * k) / s, cy / s, i)).length;
+          if (over >= 3) continue;
           placed.push(b);
           if (name.text !== v.text) name.text = v.text;
           if (name.style !== NAME_STYLES[v.style]) name.style = NAME_STYLES[v.style];
@@ -942,6 +945,11 @@ export class MapView {
         }
       }
     }
+  }
+
+  /** Há outra peça, que não `except`, neste ponto do mapa? */
+  private shapeAt(x: number, y: number, except: number): boolean {
+    return this.shapes.some(({ territory, poly, box: b }) => territory !== except && x >= b.x0 && x <= b.x1 && y >= b.y0 && y <= b.y1 && pointInRing(x, y, poly.outer));
   }
 
   // ---- Câmera ------------------------------------------------------------------------------

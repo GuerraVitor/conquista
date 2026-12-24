@@ -412,7 +412,9 @@ kbd { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 5px; backg
   .ball-tag { max-width: 150px; }
   .ball-tag .sym { width: 18px; height: 18px; }
   #bonus-toggle { bottom: 204px; min-height: 56px; border-radius: 28px; padding: 6px 20px 6px 16px; }
-  .playing #full { bottom: 270px; }
+  /* Botões empilhados e tela cheia no alto: o canto do mapa (Nova Zelândia) fica livre. */
+  .playing #full { top: 14px; right: 14px; bottom: auto; }
+  .small-actions { flex-direction: column; align-items: center; }
   .playing #toast { top: 172px; }
   #zoom { bottom: 270px; height: 52px; border-radius: 26px; }
   #zoom > button { min-width: 48px; }

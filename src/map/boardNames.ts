@@ -1,65 +1,61 @@
 // Apelidos dos territórios do tabuleiro. Cada partida sorteia um por território
 // (o mesmo para todos os aparelhos, porque o sorteio sai da semente da partida).
-// Tom: piada carinhosa, pensada para brasileiros. Nada de guerra, pobreza,
-// religião, sotaque ou aparência de povo nenhum.
+// Tom: uma ceninha engraçada com algo que todo brasileiro associa ao lugar
+// ("Vulcão Estressado", "Outlet do Tio Sam"). Se só der para saber onde é olhando
+// o mapa, o nome não serve. Nada de guerra, pobreza, religião, sotaque ou
+// aparência de povo nenhum.
 import type { MapData } from './types';
 
 /** Chave: o nome do território em board.ts, que também entra no sorteio. */
 export const NICKNAMES: Record<string, string[]> = {
-  'Alasca': ['Freezer do Tio Sam', 'Terra do Salmão', 'Frio de Lascar', 'Reality de Pescador'],
-  'Terra dos Ursos': ['Terra do Alce', 'Hóquei Futebol Clube', 'Vancouver com Chuva', 'Desculpa Qualquer Coisa'],
-  'Xarope de Bordo': ['Panquecolândia', 'Intercâmbio da Firma', 'Niágara Molhada', 'Primo Educado dos EUA'],
-  'Velho Oeste': ['Hollywoodlândia', 'Faroeste com Wi-Fi', 'Vegas, Só Hoje', 'Vale da Startup', 'Texas do Churrascão'],
-  'Grande Nova York': ['Disney em 12x', 'Miami Brasileira', 'Fast-foodlândia', 'Outlet do Tio Sam', 'Times Square Lotada'],
-  'Mexicão': ['Vila do Chaves', 'Tacolândia', 'Novela Mexicana', 'Pimenta Até no Doce', 'Cancún All Inclusive'],
-  'Caribe dos Piratas': ['Reggae na Praia', 'Lua de Mel no Carnê', 'Cruzeiro do Rei', 'Ilha do Rum'],
-  'Groenlândia': ['Não É Verde Não', 'Geladeira Aberta', 'Gelo à Vontade', 'Só Tem Gelo'],
-
-  'Grã-Colômbia': ['Shakiralândia', 'Arepa com Café', 'Café Coado Forte', 'Metade do Mundo'],
-  'Império da Lhama': ['Ceviche nas Alturas', 'Machu Picchu e Cia', 'Falta de Ar', 'Flauta na Praça'],
-  'Amazônia': ['Açaí sem Granola', 'O Acre Existe', 'Reino do Tacacá', 'Calor com Chuva', 'Boto Cor-de-Rosa', 'Zona Franca'],
-  'Nordestão': ['Oxente, My God', 'Capital do Forró', 'Axé o Ano Todo', 'Cuscuz com Tudo', 'Acarajé Quente', 'Rede e Água de Coco'],
-  'Terra do Pão de Queijo': ['Rio 40 Graus', 'Mate com Biscoito Globo', 'Já Tô Chegando, Carioca', 'Meu, Tô no Trânsito', 'Rodízio de Pizza Paulista', 'Reunião na Faria Lima', 'Uai, Sô', 'Bah, Tchê', 'Biscoito ou Bolacha', 'Reino do Pequi'],
-  'Churrasco com Tango': ['Hermanos e Cia', 'Alfajorlândia', 'Vinho com Empanada', 'Mate Até na Praia', 'Terra do Messi'],
-
-  'Ilhas do Chá': ['Fila Organizada', 'Reino do Guarda-Chuva', 'Escola de Bruxaria', 'Pub do Duende', 'Chá das Cinco'],
-  'Espanhugal': ['Padaria do Manuel', 'Bacalhau com Paella', 'Ora Pois, Olé', 'Sesta Ibérica', 'Pastel de Belém'],
-  'Croissant com Waffle': ['Baguete no Sovaco', 'Biquinho Francês', 'Relógio com Chocolate', 'Torre e Tulipa', 'Queijo Caro e Cia'],
-  'Salsicha com Pierogi': ['Sete a Um', 'Oktoberfestão', 'Chucrutelândia', 'Chegou no Horário', 'Fusca de Origem'],
-  'Vikinglândia': ['Móveis para Montar', 'Sauna na Neve', 'Terra do Thor', 'Pisei no Lego'],
-  'Pizza Grega': ['Terra da Nonna', 'Mamma Mia!', 'Churrasco Grego', 'Quebra-Pratos', 'Conversa com as Mãos'],
-  'Terra do Borsch': ['Castelo do Drácula', 'Sopa de Beterraba', 'Iogurte Búlgaro', 'Girassolândia'],
-  'Terra do Strogonoff': ['Batata Palha à Parte', 'Boneca Dentro da Boneca', 'Balé no Gelo', 'Chapéu de Pelo'],
-
-  'Marrogélia': ['O Clone, a Novela', 'Cuscuz Original', 'Casablanca e Cia', 'Chá de Hortelã'],
-  'Faraolândia': ['Múmia com Preguiça', 'Pirâmide de Verdade', 'Camelo Estacionado', 'Esfinge sem Nariz'],
-  'Saara com Praia': ['Areia Até no Dente', 'Cadê a Sombra?', 'Protetor Fator Mil', 'Praia sem Mar'],
-  'Costa do Marfinzão': ['Primos da Bahia', 'Nollywoodlândia', 'Batuque Bom', 'Arroz Jollof'],
-  'Safarilândia': ['Maratona Queniana', 'Leão na Pista', 'Zebra na Faixa', 'Café da Etiópia'],
-  'Congão': ['Camarões ao Alho', 'Floresta sem Fim', 'Gorila de Boa', 'Selva sem GPS'],
-  'Tanzambique': ['Hakuna Matata', 'Girafa no Muro', 'Hipopótamo Folgado', 'Primo que Fala Português'],
-  'Grande África do Sul': ['Vuvuzelândia', 'Waka Waka', 'Suricatolândia', 'Pinguim na Praia'],
-  'Madagascar': ['Eu Me Remexo Muito', 'Lêmure Dançante', 'Pinguins no Comando', 'Baobá com Vista'],
-
-  'Kebablândia': ['Esfiha Aberta', 'Balão da Capadócia', 'Implante Capilar', 'Homus com Tudo', 'Quibe com Limão', 'Shopping no Deserto', 'Camelo de Ferrari', 'Ar-condicionado no 16', 'Prédio Mais Alto'],
-  'Tapete Persa': ['Tapete Voador', 'Gato Persa', 'Só Olhando, Obrigado', 'Pistache a Preço de Ouro'],
-  'Todos os Istões': ['Combo dos Istões', 'Termina em Istão', 'Rota da Seda', 'Que Istão É Esse?'],
-  'Índia com Everest': ['Caminho das Índias', 'Bollywoodlândia', 'Curry Até no Café', 'Buzina Liberada', 'Fila no Everest'],
-  'Sibéria Gelada': ['Frio do Cão', 'Trem sem Fim', 'Casaco com Casaco', 'Dudinka Raiz'],
-  'Sibéria Mais Gelada': ['Menos 50 na Sombra', 'Aquela Vladivostok', 'Tigre de Cachecol', 'Fim da Linha do Trem'],
-  'Mongólia': ['Estepe Furada', 'Gengis Khan e Cia', 'Vaga para Cavalo', 'Vizinho a 200 km'],
-  'China do Panda': ['Panda no Kung Fu', 'Muralha sem Fim', 'Pimenta que Adormece', 'Bambu à Vontade'],
-  'China do Dragão': ['25 de Março, a Matriz', 'Frete Grátis', 'Preso em Curitiba', 'Capinha de Celular'],
-  'Terra do Kimchi': ['K-pop no Karaokê', 'Maratona de Dorama', 'Coreografia Ensaiada', 'Chá de Bolinha', 'Skincare em 10 Passos'],
-  // Sempre com "Japão" no nome, para ser achado de primeira.
-  'Japão do Sushi': ['Japão do Anime', 'Japão do Karaokê', 'Japão sem Cream Cheese', 'Japão Sempre no Horário', 'Japão do Videogame'],
-  'Terra do Pad Thai': ['Mochilão na Praia', 'Scooterlândia', 'Templo Lotado', 'Elefante na Selfie'],
-
-  'Indofilipinas': ['Selfie em Bali', 'Dragão de Komodo', 'Vulcão Estressado', 'Karaokê nas Ilhas'],
-  'Papua e Mil Ilhotas': ['Paraíso sem Sinal', 'Coco e Coral', 'Ave-do-Paraíso', 'Wi-Fi de Coqueiro'],
-  'Terra do Canguru': ['Canguru Boxeador', 'Tudo Aqui Morde', 'Crocodilo Gente Boa', 'Verão no Natal'],
-  'Terra do Coala': ['Coala Soneca', 'Procurando o Peixinho', 'Surfe em Sydney', 'Aranha no Sapato'],
-  'Nova Zelândia': ['Hobbitlândia', 'Mais Ovelha que Gente', 'Kiwi, Não a Fruta', 'Vizinha da Austrália'],
+  'Alasca': ['Freezer do Tio Sam', 'Salmão Congelado', 'Urso no Freezer', 'Alasca de Regata'],
+  'Canadá dos Ursos': ['Alce na Pista', 'Vancouver com Chuva', 'Urso Educado', 'Hóquei Futebol Clube'],
+  'Canadá do Xarope': ['Panqueca Afogada', 'Intercâmbio no Canadá', 'Niágara Molhada', 'Primo Educado dos EUA'],
+  'Velho Oeste Americano': ['Faroeste com Wi-Fi', 'Vegas, Só Hoje', 'Caubói Atrasado', 'Texas do Churrascão', 'Figurante de Hollywood'],
+  'Grande Nova York': ['Outlet do Tio Sam', 'Disney em 12x', 'Miami Brasileira', 'Times Square Lotada', 'Táxi Amarelo Buzinando'],
+  'México do Taco': ['Vila do Chaves', 'Pimenta Até no Doce', 'Taco Caindo', 'Cancún All Inclusive', 'Mariachi Desafinado'],
+  'Caribe dos Piratas': ['Pirata de Férias', 'Reggae na Jamaica', 'Lua de Mel no Carnê', 'Cruzeiro no Caribe', 'Salsa em Cuba'],
+  'Groenlândia': ['Geladeira Aberta', 'Não É Verde Não', 'Iglu com Goteira', 'Gelo à Vontade'],
+  'Colômbia do Café': ['Shakira no Chuveiro', 'Café Colombiano Forte', 'Arepa Queimada', 'Quadril Não Mente'],
+  'Peru das Lhamas': ['Machu Picchu e Cia', 'Lhama Cuspideira', 'Ceviche nas Alturas', 'Inca sem Fôlego', 'Flauta Andina na Praça'],
+  'Amazônia': ['O Acre Existe', 'Açaí sem Granola', 'Boto Conquistador', 'Tacacá no Calor', 'Mosquito de Manaus', 'Onça na Zona Franca'],
+  'Nordestão': ['Oxente, My God', 'Forró Até as Seis', 'Axé o Ano Todo', 'Acarajé Quente', 'Cuscuz com Tudo', 'Rede e Água de Coco', 'Frevo na Ladeira'],
+  'Minas do Pão de Queijo': ['Rio 40 Graus', 'Já Tô Chegando, Carioca', 'Mate com Biscoito Globo', 'Meu, Tô no Trânsito', 'Reunião na Faria Lima', 'Rodízio de Pizza Paulista', 'Uai, Sô', 'Bah, Tchê', 'Capivara de Curitiba', 'Pequi com Espinho'],
+  'Argentina do Tango': ['Hermanos e Cia', 'Alfajor Escondido', 'Terra do Messi', 'Tango no Joelho Ruim', 'Pinguim da Patagônia'],
+  'Inglaterra do Chá': ['Fila Inglesa', 'Chá das Cinco e Meia', 'Guarda-Chuva em Londres', 'Pub do Duende', 'Big Ben Atrasado'],
+  'Espanhugal': ['Padaria do Manuel', 'Ora Pois, Olé', 'Bacalhau com Paella', 'Sesta Espanhola', 'Pastel de Belém Quente'],
+  'França do Croissant': ['Baguete no Sovaco', 'Biquinho Francês', 'Croissant Esfarelado', 'Torre Eiffel no Chaveiro', 'Mímico Tagarela'],
+  'Alemanha da Salsicha': ['Sete a Um', 'Oktoberfestão', 'Chucrute no Fusca', 'Salsicha Pontual', 'Caneco Alemão'],
+  'Suécia dos Vikings': ['Viking Friorento', 'Sauna na Neve', 'Pisei no Lego', 'Martelo do Thor', 'Móvel Sueco sem Parafuso'],
+  'Itália da Pizza': ['Mamma Mia!', 'Nonna Brava', 'Conversa com as Mãos', 'Torre de Pisa Torta', 'Pizza sem Ketchup', 'Gladiador de Sandália'],
+  'Ucrânia do Borsch': ['Sopa de Beterraba', 'Drácula Gripado', 'Girassol Ucraniano', 'Vampiro com Alho'],
+  'Rússia do Strogonoff': ['Boneca Dentro da Boneca', 'Balé no Gelo Russo', 'Strogonoff sem Batata', 'Gorro Russo no Verão'],
+  'Marrocos e Argélia': ['O Clone, a Novela', 'Cuscuz Original', 'Casablanca Colorida', 'Pechincha no Marrocos'],
+  'Egito dos Faraós': ['Múmia com Preguiça', 'Esfinge sem Nariz', 'Faraó de Chinelo', 'Pirâmide com Elevador'],
+  'Deserto do Saara': ['Areia Até no Dente', 'Cadê a Sombra?', 'Camelo com Sede', 'Saara, Praia sem Mar'],
+  'Nigéria e Vizinhos': ['Nollywood em Cartaz', 'Elefante do Marfim', 'Cacau de Gana', 'Goleada da Nigéria'],
+  'Quênia do Safári': ['Leão na Pista', 'Maratona Queniana', 'Zebra na Faixa', 'Selfie no Safári'],
+  'Congo da Floresta': ['Gorila do Congo', 'Camarões ao Alho', 'Selva sem GPS', 'Macaco sem Sinal'],
+  'Moçambique e Tanzânia': ['Hakuna Matata', 'Girafa no Kilimanjaro', 'Hipopótamo Folgado', 'Leão do Rei Leão'],
+  'Grande África do Sul': ['Vuvuzela às 6 da Manhã', 'Waka Waka na Copa', 'Suricato Fofoqueiro', 'Pinguim Sul-Africano'],
+  'Madagascar': ['Eu Me Remexo Muito', 'Lêmure Dançante', 'Pinguins no Comando', 'Rei Julien e Cia'],
+  'Turquia e Arábia': ['Balão da Capadócia', 'Implante Capilar Turco', 'Camelo de Ferrari', 'Sheik no Shopping', 'Kebab da Madrugada', 'Esfiha Aberta', 'Dubai com Ar Ligado'],
+  'Irã do Tapete Persa': ['Tapete sem Freio', 'Gato Persa Mimado', 'Pistache a Preço de Ouro', 'Tapete Persa Voador'],
+  'Cazaquistão e Istões': ['Que Istão É Esse?', 'Todos os Istões', 'Perdido nos Istões', 'Combo dos Istões'],
+  'Índia com Everest': ['Bollywood Dançante', 'Buzina Liberada na Índia', 'Curry Até no Café', 'Vaca no Trânsito', 'Fila no Everest'],
+  'Sibéria Gelada': ['Frio do Cão', 'Casaco com Casaco', 'Trem sem Fim da Rússia', 'Lobo Siberiano Rouco'],
+  'Sibéria Mais Gelada': ['Menos 50 na Sombra', 'Vladivostok do War', 'Tigre de Cachecol', 'Mamute Descongelando'],
+  'Mongólia': ['Gengis Khan a Cavalo', 'Vizinho a 200 km', 'Cavalo Mongol Cansado', 'Estepe Furada'],
+  'China do Panda': ['Panda no Kung Fu', 'Panda com Preguiça', 'Bambu à Vontade', 'Yakisoba de Domingo'],
+  'China do Dragão': ['Muralha sem Fim', '25 de Março, a Matriz', 'Frete Grátis da China', 'Capinha de Celular', 'Dragão no Ano-Novo'],
+  'Coreia do Kimchi': ['K-pop no Karaokê', 'Maratona de Dorama', 'Kimchi Ardido', 'Skincare em 10 Passos', 'Oppa Gangnam'],
+  'Japão do Sushi': ['Japão do Anime', 'Japão no Karaokê', 'Japão sem Cream Cheese', 'Japão Sempre no Horário', 'Japão do Godzilla'],
+  'Tailândia do Pad Thai': ['Elefante na Selfie', 'Mochilão na Tailândia', 'Tuk-tuk Desgovernado', 'Massagem que Estala'],
+  'Indonésia e Filipinas': ['Vulcão Estressado', 'Selfie em Bali', 'Dragão de Komodo Bravo', 'Coco na Cabeça em Bali'],
+  'Papua-Nova Guiné': ['Paraíso sem Sinal', 'Wi-Fi de Coqueiro', 'Papua de Papo pro Ar', 'Ilha Fora do Mapa'],
+  'Austrália do Canguru': ['Canguru Boxeador', 'Tudo Aqui Morde', 'Crocodilo Dundee', 'Verão no Natal'],
+  'Austrália do Coala': ['Aranha no Sapato', 'Coala Soneca', 'Surfe com Tubarão', 'Procurando o Nemo'],
+  'Nova Zelândia': ['Hobbit Descalço', 'Mais Ovelha que Gente', 'Kiwi sem Casca', 'Haka no Espelho'],
 };
 
 /** Número de 0 a n-1 que depende só da semente e da posição. */
@@ -72,11 +68,16 @@ function pick(seed: number, i: number, n: number): number {
 /** O mapa com os apelidos sorteados para uma partida. */
 export function withNicknames(map: MapData, seed: number | undefined): MapData {
   if (seed === undefined) return map;
+  let company = false;
   return {
     ...map,
     territories: map.territories.map((t, i) => {
-      const options = [t.name, ...(NICKNAMES[t.name] ?? [])];
-      return { ...t, name: options[pick(seed, i, options.length)] };
+      let options = [t.name, ...(NICKNAMES[t.name] ?? [])];
+      // "Fulano e Cia" só uma vez por partida, para não virar cacoete.
+      if (company) options = options.filter((n) => !n.endsWith(' e Cia'));
+      const name = options[pick(seed, i, options.length)];
+      company ||= name.endsWith(' e Cia');
+      return { ...t, name };
     }),
   };
 }

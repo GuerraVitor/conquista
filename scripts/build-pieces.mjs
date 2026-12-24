@@ -13,16 +13,16 @@ const BUDGET_MS = 20000;
 const MAX_MS = 100000;
 
 if (!isMainThread) {
-  const { generatePieces } = await import('../src/map/pieces.ts');
-  parentPort.on('message', ({ map, id, label }) => {
+  const { FAITHFUL, generatePieces, SIMPLE } = await import('../src/map/pieces.ts');
+  parentPort.on('message', ({ map, id, label, board }) => {
     const start = Date.now();
     let best = null, score = -1, tries = 0, exact = 0;
-    for (let seed = 1; Date.now() - start < (best ? BUDGET_MS : MAX_MS); seed++) {
-      const { set, report } = generatePieces(map, seed);
+    for (let seed = 1; Date.now() - start < (best ? (board ? 3 : 1) * BUDGET_MS : MAX_MS); seed++) {
+      const { set, report } = board ? generatePieces(map, seed, 6e6, FAITHFUL) : generatePieces(map, seed, 2.2e6, SIMPLE);
       tries++;
       if (report.missing.length || report.extra.length || report.split.length) continue;
       exact++;
-      const smallest = Math.min(...set.pieces.map((p) => p.radius));
+      const smallest = set.pieces.map((p) => p.radius).sort((a, b) => a - b).slice(0, board ? 8 : 1).reduce((a, b) => a + b, 0);
       if (smallest > score) { score = smallest; best = set; }
     }
     parentPort.postMessage({ id, label, set: best, tries, exact });
@@ -43,7 +43,7 @@ if (!isMainThread) {
     for (const size of scope.kind === 'board' ? ['medium'] : ['small', 'medium', 'large', 'huge']) {
       const map = generateMap(atlas, { scope, size });
       const id = fingerprint(map);
-      if (!jobs.has(id)) jobs.set(id, { id, map, label: `${JSON.stringify(scope)} ${size} (${map.territories.length})` });
+      if (!jobs.has(id)) jobs.set(id, { id, map, board: scope.kind === 'board', label: `${JSON.stringify(scope)} ${size} (${map.territories.length})` });
     }
   }
   await vite.close();

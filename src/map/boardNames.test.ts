@@ -21,6 +21,10 @@ describe('apelidos do tabuleiro', () => {
     expect(names()).toEqual(BOARD.map((b) => b.name));
   });
 
+  it('"e Cia" aparece no máximo uma vez por partida', () => {
+    for (let s = 1; s < 400; s++) expect(names(s * 104729).filter((n) => n.endsWith(' e Cia')).length).toBeLessThanOrEqual(1);
+  });
+
   it('toda variação aparece em alguma partida', () => {
     const seen = new Set<string>();
     for (let s = 1; s < 400; s++) for (const n of names(s * 104729)) seen.add(n);

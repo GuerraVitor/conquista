@@ -17,6 +17,8 @@ export type PieceInput = Pick<MapData, 'links' | 'bounds' | 'width' | 'height'> 
 export interface Piece {
   /** Contornos achatados [x0, y0, ...]: o primeiro é o de fora, os demais são buracos. */
   rings: number[][];
+  /** Contornos das ilhas separadas do pedaço principal. */
+  islands?: number[][];
   /** Ponto mais longe da borda: é onde vai o número. */
   center: [number, number];
   /** Distância do centro até a borda. */
@@ -35,15 +37,28 @@ export interface PieceReport {
   missing: [number, number][];
   /** Pares que se encostam sem serem vizinhos no jogo. */
   extra: [number, number][];
-  /** Territórios partidos em mais de um pedaço. */
+  /** Territórios partidos em pedaços a mais. */
   split: number[];
 }
 
-/** Triângulos por território, em média, e o mínimo para um país pequeno. */
-const MEAN_CELLS = 120;
-const MIN_CELLS = 56;
-const SHAPE_WEIGHT = 0.12;
-const CORNER_WEIGHT = 1.1;
+export interface PieceStyle {
+  /** Triângulos por território, em média, e o mínimo para um país pequeno. */
+  mean: number;
+  min: number;
+  /** Quanto pesa fugir da forma real e quanto pesam as quinas. */
+  shape: number;
+  corner: number;
+  /** Quanto as peças pequenas são puxadas para um disco. */
+  round: number;
+  /** Temperatura inicial: quanto maior, mais a forma muda. */
+  heat: number;
+  /** Mantém ilhas separadas com ao menos esta quantidade de triângulos (0: uma peça só). */
+  island: number;
+}
+/** Poucas quinas, uma peça por território: para mapas gerados na hora. */
+export const SIMPLE: PieceStyle = { mean: 120, min: 56, shape: 0.12, corner: 1.1, round: 1, heat: 5, island: 0 };
+/** Malha fina, com silhuetas reconhecíveis e ilhas separadas: o mapa do jogo. */
+export const FAITHFUL: PieceStyle = { mean: 520, min: 200, shape: 0.4, corner: 0.8, round: 0.1, heat: 2, island: 10 };
 const AREA_WEIGHT = 7.2;
 const H = Math.sqrt(3) / 2;
 const FAR = 99;
@@ -81,16 +96,25 @@ export function fingerprint(map: MapData): string {
   return (h >>> 0).toString(36);
 }
 
-export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set: PieceSet; report: PieceReport } {
+export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6, style = SIMPLE): { set: PieceSet; report: PieceReport } {
   const V = map.territories.length;
   const rand = random(seed);
   const areas = map.territories.map((t) => t.polys.reduce((s, p) => s + ringArea(p.outer) - p.holes.reduce((a, h) => a + ringArea(h), 0), 0));
   const total = areas.reduce((a, b) => a + b, 0);
+  /** Área mínima, em pixels do mapa. */
+  const needed = () => (total / V / style.mean) * style.min;
+  /** Só tem vizinhos pelo mar: pode crescer sem empurrar ninguém. */
+  const alone = map.territories.map((t) => style.island > 0 && !map.links.some((l) => l.type === 'land' && (l.a === t.id || l.b === t.id)));
+  /** Quanto cada ilha cresce além do mínimo: até onde não encosta em outra peça. */
+  const room = map.territories.map((t) => !alone[t.id] ? 1 : [1.5, 1.25, 1].find((k) => enlarged(t.polys, areas[t.id], needed() * k * 1.12)
+    .every((p) => map.territories.every((o) => o.id === t.id || o.polys.every((q) => ringArea(q.outer) < needed() * 0.1 || !touches(p.outer, q.outer))))) ?? 0.8);
+  const least = (t: number) => style.min * room[t];
+  const polysOf = map.territories.map((t) => (alone[t.id] ? enlarged(t.polys, areas[t.id], needed() * room[t.id]) : t.polys));
 
   // ---- Malha de triângulos ----------------------------------------------------
   // Célula (r, c): aponta para cima quando r + c é par. O vértice (r, c) fica em
   // (X0 + c·lado/2, Y0 + r·altura) e só existe quando r + c é ímpar.
-  const side = Math.sqrt(total / V / MEAN_CELLS / (H / 2));
+  const side = Math.sqrt(total / V / style.mean / (H / 2));
   const h = side * H;
   const [bx0, by0, bx1, by1] = map.bounds ?? [0, 0, map.width, map.height];
   const margin = 5 * side;
@@ -133,7 +157,8 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
   /** Dono de cada célula; -1 é mar. */
   const lab = new Int16Array(N).fill(-1);
   for (const t of map.territories) {
-    for (const p of t.polys) {
+    for (const p of polysOf[t.id]) {
+      const thin = style.island > 0 && ringArea(p.outer) < 90 * ((side * h) / 2) && ringArea(p.outer) > 1.5 * ((side * h) / 2);
       let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
       for (let i = 0; i < p.outer.length; i += 2) {
         x0 = Math.min(x0, p.outer[i]); x1 = Math.max(x1, p.outer[i]);
@@ -142,7 +167,10 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
       for (let r = Math.max(0, Math.floor((y0 - Y0) / h) - 1); r <= Math.min(R - 1, (y1 - Y0) / h + 1); r++) {
         for (let c = Math.max(0, Math.floor((x0 - X0) / (side / 2)) - 2); c <= Math.min(C - 1, (x1 - X0) / (side / 2) + 2); c++) {
           const k = r * C + c;
-          if (pointInRing(mid[k * 2], mid[k * 2 + 1], p.outer)) lab[k] = t.id;
+          const x = mid[k * 2], y = mid[k * 2 + 1];
+          if (pointInRing(x, y, p.outer)) lab[k] = t.id;
+          // Ilha estreita: basta a célula encostar nela, senão some da malha.
+          else if (thin && lab[k] < 0 && [[0, h / 3], [0, -h / 3], [side / 4, 0], [-side / 4, 0]].some(([dx, dy]) => pointInRing(x + dx, y + dy, p.outer))) lab[k] = t.id;
         }
       }
     }
@@ -164,10 +192,15 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
     }
     return out.sort((a, b) => b.length - a.length);
   };
+  /** Fora: pedaços do outro lado do mundo (a ponta da Rússia além da linha de data). */
+  const near = (part: number[], main: number[]) => Math.abs(mid[part[0] * 2] - mid[main[0] * 2]) < (bx1 - bx0) * 0.2;
   // Cada peça começa como um bloco só: o maior pedaço, ou uma semente no rótulo.
   for (let t = 0; t < V; t++) {
     const parts = chunks(t);
-    for (const part of parts.slice(1)) for (const k of part) lab[k] = -1;
+    for (const part of parts.slice(1)) {
+      if (style.island && part.length >= style.island && near(part, parts[0])) continue;
+      for (const k of part) { lab[k] = -1; if (style.island) real[k] = -1; }
+    }
     if (parts.length) continue;
     const [lx, ly] = map.territories[t].label;
     let best = -1, bestD = Infinity;
@@ -187,7 +220,7 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
   });
 
   // ---- Medidas mantidas a cada troca ---------------------------------------------
-  const goal = areas.map((a) => Math.max(MIN_CELLS, Math.round((a / total) * V * MEAN_CELLS)));
+  const goal = areas.map((a, t) => Math.max(least(t), Math.round((a / total) * V * style.mean)));
   const size = new Int32Array(V);
   const sumX = new Float64Array(V), sumY = new Float64Array(V);
   const tally = (k: number, t: number, sign: number) => {
@@ -250,19 +283,19 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
   };
   // Peças pequenas precisam de um miolo largo para o número: célula fora do
   // disco de mesma área custa mais.
-  const roundness = goal.map((a) => (a < MIN_CELLS * 1.6 ? 5 : a < MIN_CELLS * 3 ? 1.2 : 0.25));
+  const roundness = goal.map((a) => (a < style.min * 1.6 ? 5 : a < style.min * 3 ? 1.2 : 0.25));
   const spread = (k: number, t: number) => {
     if (t < 0 || !size[t]) return 0;
     const dx = mid[k * 2] - sumX[t] / size[t], dy = mid[k * 2 + 1] - sumY[t] / size[t];
-    return roundness[t] * Math.min(6, Math.max(0, ((dx * dx + dy * dy) * Math.PI) / ((Math.max(goal[t], size[t]) * side * h) / 2) - 1));
+    return style.round * roundness[t] * Math.min(6, Math.max(0, ((dx * dx + dy * dy) * Math.PI) / ((Math.max(goal[t], size[t]) * side * h) / 2) - 1));
   };
   let contactWeight = 4;
   const localCost = (k: number, corners: [number, number][]) => {
     const a = lab[k];
     let e = 0;
     for (let j = 0; j < 3; j++) { const m = nb[k * 3 + j]; if ((m < 0 ? -1 : lab[m]) !== a) e += 0.9; }
-    for (const [r, c] of corners) e += cornerCost(r, c) * CORNER_WEIGHT;
-    return e + SHAPE_WEIGHT * (a < 0 ? fromReal[V][k] * 1.2 : fromReal[a][k]) ** 1.5;
+    for (const [r, c] of corners) e += cornerCost(r, c) * style.corner;
+    return e + style.shape * (a < 0 ? fromReal[V][k] * 1.2 : fromReal[a][k]) ** 1.5;
   };
   const contactCost = (a: number, b: number) => {
     const n = contact[a * V + b];
@@ -358,7 +391,7 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
       trouble = f > 0.55 && f < 0.97 ? troubled() : [];
     }
     const repairing = trouble.length > 0 && rand() < 0.5;
-    const heat = repairing ? 3 + 9 * ((step % 60000) / 60000) : f < 0.7 ? 5 * 0.03 ** (f / 0.7) : 1.6 * 0.03 ** ((f - 0.7) / 0.3);
+    const heat = repairing ? 3 + 9 * ((step % 60000) / 60000) : f < 0.7 ? style.heat * 0.03 ** (f / 0.7) : 1.6 * 0.03 ** ((f - 0.7) / 0.3);
     contactWeight = f < 0.7 ? 1 + 6 * f : 16;
 
     const pool = repairing ? trouble : edge;
@@ -370,6 +403,8 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
     const r = (k / C) | 0, c = k % C;
     if (r < 2 || c < 3 || r >= R - 2 || c >= C - 3) continue;
     if (a >= 0 && !staysWhole(k, a)) continue;
+    // Ilhas do mesmo território não se emendam.
+    if (style.island && b >= 0 && !staysWhole(k, b)) continue;
 
     const corners = vertices(k);
     pairs.length = 0;
@@ -397,6 +432,18 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
     for (let j = 0; j < 3; j++) if (edge.length < 6e4) edge.push(nb[k * 3 + j]);
   }
 
+  // ---- Acabamento: sem furinhos nem farelos ------------------------------------------------
+  if (style.island) {
+    const small = (t: number, limit: number) => chunks(t).filter((c) => c.length < limit);
+    for (let t = 0; t < V; t++) for (const c of small(t, style.island * 0.6)) for (const k of c) { size[t]--; tally(k, t, -1); lab[k] = -1; }
+    for (const c of small(-1, 16)) {
+      const owners = new Set(c.flatMap((k) => [0, 1, 2].map((j) => lab[nb[k * 3 + j]])).filter((o) => o >= 0));
+      if (owners.size !== 1) continue;
+      const [t] = owners;
+      for (const k of c) { size[t]++; tally(k, t, 1); lab[k] = t; }
+    }
+  }
+
   // ---- Contornos ------------------------------------------------------------------------
   const round = (v: number) => Math.round(v * 10) / 10;
   const at = ([r, c]: [number, number]): [number, number] => [X0 + (c * side) / 2, Y0 + r * h];
@@ -415,6 +462,7 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
       }
     }
     const rings: number[][] = [];
+    const depth = (k: number) => Math.min(...rings.map((o) => distanceToRing(mid[k * 2], mid[k * 2 + 1], o)));
     while (next.size) {
       let cur = next.keys().next().value!.split(',').map(Number) as [number, number];
       let dir: [number, number] | null = null;
@@ -440,6 +488,18 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
       rings.push(turns.flatMap((p) => p.map(round)));
     }
     rings.sort((a, b) => ringArea(b) - ringArea(a));
+    if (style.island) {
+      // O número vai no pedaço mais largo, que passa a ser o principal.
+      const widest = Math.max(...cells.map(depth));
+      const at = cells.find((k) => depth(k) === widest)!;
+      const i = rings.findIndex((o) => pointInRing(mid[at * 2], mid[at * 2 + 1], o));
+      if (i > 0) rings.unshift(...rings.splice(i, 1));
+    }
+    // Contorno dentro de outro é buraco; fora de todos, é ilha.
+    const main = rings[0];
+    const inMain = (o: number[]) => pointInRing((o[0] + o[4]) / 2, (o[1] + o[5]) / 2, main) || pointInRing(o[0], o[1], main);
+    const islands = style.island ? rings.slice(1).filter((o) => !inMain(o)) : [];
+    if (islands.length) rings.splice(0, rings.length, main, ...rings.slice(1).filter(inMain));
 
     // Centro visual: o ponto mais longe da borda, com leve preferência pelo meio.
     const mx = sumX[t.id] / cells.length, my = sumY[t.id] / cells.length;
@@ -447,12 +507,13 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
     if (rings.length === 1 && pointInRing(mx, my, rings[0])) spots.push([mx, my]);
     let center: [number, number] = [0, 0], radius = -1;
     for (const [x, y] of spots) {
+      if (islands.length && !pointInRing(x, y, main)) continue;
       let d = Infinity;
       for (const ring of rings) d = Math.min(d, distanceToRing(x, y, ring));
       d -= 0.06 * Math.hypot(x - mx, y - my);
       if (d > radius) { radius = d; center = [x, y]; }
     }
-    return { rings, center: [round(center[0]), round(center[1])], radius: round(radius) };
+    return { rings, ...(islands.length ? { islands } : {}), center: [round(center[0]), round(center[1])], radius: round(radius) };
   });
 
   // ---- Conferência direto na malha -----------------------------------------------------------
@@ -466,9 +527,33 @@ export function generatePieces(map: PieceInput, seed = 1, steps = 2.2e6): { set:
   const report: PieceReport = {
     missing: land.filter((l) => !touching.has(Math.min(l.a, l.b) * V + Math.max(l.a, l.b))).map((l) => [l.a, l.b]),
     extra: [...touching].filter((x) => !linked[x]).map((x) => [Math.floor(x / V), x % V]),
-    split: map.territories.filter((t) => chunks(t.id).length !== 1).map((t) => t.id),
+    split: map.territories.filter((t) => (style.island ? chunks(t.id).some((c) => c.length < style.island * 0.6) : chunks(t.id).length !== 1)).map((t) => t.id),
   };
   return { set: { side: Math.round(side * 1000) / 1000, pieces, missing: report.missing }, report };
+}
+
+/** Forma de partida: a real, ampliada em volta do próprio centro quando é uma ilha pequena demais para tocar. */
+function enlarged(polys: Poly[], area: number, least: number): Poly[] {
+  if (area >= least) return polys;
+  let x = 0, y = 0, sum = 0;
+  for (const p of polys) {
+    const a = ringArea(p.outer), n = p.outer.length / 2;
+    for (let i = 0; i < p.outer.length; i += 2) { x += (p.outer[i] * a) / n; y += (p.outer[i + 1] * a) / n; }
+    sum += a;
+  }
+  x /= sum; y /= sum;
+  const k = Math.sqrt(least / area);
+  const grow = (r: number[]) => r.map((v, i) => (i % 2 ? y + (v - y) * k : x + (v - x) * k));
+  return polys.map((p) => ({ ...p, outer: grow(p.outer), holes: p.holes.map(grow) }));
+}
+
+/** Dois contornos se cruzam ou um tem um ponto dentro do outro. */
+function touches(a: number[], b: number[]): boolean {
+  const box = (r: number[]) => r.reduce((o, v, i) => { const j = i % 2; o[j] = Math.min(o[j], v); o[j + 2] = Math.max(o[j + 2], v); return o; }, [Infinity, Infinity, -Infinity, -Infinity]);
+  const p = box(a), q = box(b);
+  if (p[0] > q[2] || q[0] > p[2] || p[1] > q[3] || q[1] > p[3]) return false;
+  const hit = (x: number[], y: number[]) => { for (let i = 0; i < x.length; i += 2) if (pointInRing(x[i], x[i + 1], y)) return true; return false; };
+  return hit(a, b) || hit(b, a);
 }
 
 function distanceToRing(x: number, y: number, r: number[]): number {
@@ -487,7 +572,7 @@ export function pieceEdges(set: PieceSet): Map<string, { line: [number, number, 
   // Compara pelo meio da aresta, com folga para o arredondamento das coordenadas.
   const cellSize = set.side / 4;
   set.pieces.forEach((piece, id) => {
-    for (const r of piece.rings) {
+    for (const r of [...piece.rings, ...(piece.islands ?? [])]) {
       for (let i = 0; i < r.length; i += 2) {
         const x0 = r[i], y0 = r[i + 1], x1 = r[(i + 2) % r.length], y1 = r[(i + 3) % r.length];
         const n = Math.max(1, Math.round(Math.hypot(x1 - x0, y1 - y0) / set.side));
@@ -509,7 +594,7 @@ export function pieceEdges(set: PieceSet): Map<string, { line: [number, number, 
 export function applyPieces(map: MapData, set: PieceSet): MapData {
   const territories = map.territories.map((t, i) => {
     const p = set.pieces[i];
-    return { ...t, label: p.center, polys: [{ outer: p.rings[0], holes: p.rings.slice(1) }] };
+    return { ...t, label: p.center, polys: [{ outer: p.rings[0], holes: p.rings.slice(1) }, ...(p.islands ?? []).map((outer) => ({ outer, holes: [] }))] };
   });
   const missing = new Set(set.missing.map(([a, b]) => `${a},${b}`));
   const links: Link[] = map.links.map((l) => (l.type === 'sea' || missing.has(`${l.a},${l.b}`)

@@ -37,12 +37,13 @@ describe.each(ready)('peças de $label', ({ map, id }) => {
   // vizinhas quando têm triângulos lado a lado.
   const h = (set.side * Math.sqrt(3)) / 2;
   const boxes = set.pieces.map((p) => {
-    const xs = p.rings.flatMap((r) => r.filter((_, i) => i % 2 === 0)), ys = p.rings.flatMap((r) => r.filter((_, i) => i % 2 === 1));
+    const all = [...p.rings, ...(p.islands ?? [])];
+    const xs = all.flatMap((r) => r.filter((_, i) => i % 2 === 0)), ys = all.flatMap((r) => r.filter((_, i) => i % 2 === 1));
     return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
   });
   const inside = (t: number, x: number, y: number) => {
     const [x0, y0, x1, y1] = boxes[t];
-    return x > x0 && x < x1 && y > y0 && y < y1 && set.pieces[t].rings.filter((r) => pointInRing(x, y, r)).length % 2 === 1;
+    return x > x0 && x < x1 && y > y0 && y < y1 && [...set.pieces[t].rings, ...(set.pieces[t].islands ?? [])].filter((r) => pointInRing(x, y, r)).length % 2 === 1;
   };
   // Origem da malha: qualquer vértice serve.
   const [ox, oy] = set.pieces[0].rings[0];
@@ -87,16 +88,25 @@ describe.each(ready)('peças de $label', ({ map, id }) => {
     expect([...touching].sort()).toEqual(land.sort());
   });
 
-  it('cada território é uma peça só, com o número dentro dela', () => {
+  it('cada território tem um pedaço por ilha, com o número dentro do principal', () => {
     linked.forEach((cells, t) => {
-      const seen = new Set<string>(), stack = [[...cells.keys()][0]];
-      while (stack.length) {
-        const c = stack.pop()!;
-        if (seen.has(c)) continue;
-        seen.add(c);
-        stack.push(...cells.get(c)!);
+      const seen = new Set<string>();
+      let parts = 0;
+      for (const first of cells.keys()) {
+        if (seen.has(first)) continue;
+        const before = seen.size, stack = [first];
+        parts++;
+        while (stack.length) {
+          const c = stack.pop()!;
+          if (seen.has(c)) continue;
+          seen.add(c);
+          stack.push(...cells.get(c)!);
+        }
+        // Ilha pequena demais só sujaria o mapa.
+        expect(seen.size - before, map.territories[t].name).toBeGreaterThanOrEqual(6);
       }
-      expect(seen.size, map.territories[t].name).toBe(cells.size);
+      expect(parts, map.territories[t].name).toBe(1 + (set.pieces[t].islands?.length ?? 0));
+      expect(pointInRing(...set.pieces[t].center, set.pieces[t].rings[0]), map.territories[t].name).toBe(true);
       expect(inside(t, ...set.pieces[t].center), map.territories[t].name).toBe(true);
     });
   });

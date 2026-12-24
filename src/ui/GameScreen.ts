@@ -1393,13 +1393,13 @@ export class GameScreen {
   private portrait(t: number, sides: number) {
     const terr = this.map.territories[t];
     const color = this.state.players[this.state.owner[t]].color;
-    const poly = terr.polys.reduce((a, b) => (b.outer.length > a.outer.length ? b : a));
-    const xs = poly.outer.filter((_, i) => i % 2 === 0), ys = poly.outer.filter((_, i) => i % 2 === 1);
+    const outers = terr.polys.flatMap((p) => p.outer);
+    const xs = outers.filter((_, i) => i % 2 === 0), ys = outers.filter((_, i) => i % 2 === 1);
     const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, h = Math.max(...ys) - y0, k = Math.max(w, h);
-    const path = [poly.outer, ...poly.holes].map((r) => (this.map.pieces
-      ? roundedCorners(r, 0, k * 0.05).map((c, i) => `${i ? 'L' : 'M'}${c[0].toFixed(1)} ${c[1].toFixed(1)}Q${c.slice(2).map((v) => v.toFixed(1)).join(' ')}`).join('')
+    const path = terr.polys.flatMap((p) => [p.outer, ...p.holes]).map((r) => (this.map.pieces
+      ? roundedCorners(r, 0, this.map.pieces.side * 0.45).map((c, i) => `${i ? 'L' : 'M'}${c[0].toFixed(1)} ${c[1].toFixed(1)}Q${c.slice(2).map((v) => v.toFixed(1)).join(' ')}`).join('')
       : r.reduce((d, v, i) => d + (i % 2 ? ` ${v}` : `${i ? 'L' : 'M'}${v}`), '')) + 'Z').join('');
-    const size = Math.min(this.map.pieces ? this.map.pieces.radius[t] * 1.6 : k * 0.4, k * 0.5);
+    const size = Math.max(k * 0.26, Math.min(this.map.pieces ? this.map.pieces.radius[t] * 1.6 : k * 0.4, k * 0.4));
     return `<div class="portrait"><svg viewBox="${x0 - k * 0.03} ${y0 - k * 0.03} ${w + k * 0.06} ${h + k * 0.12}" aria-hidden="true">
         <path d="${path}" fill="${shade(color)}" fill-rule="evenodd" transform="translate(0 ${k * 0.06})"/><path d="${path}" fill="${hex(color)}" fill-rule="evenodd"/>
         <text x="${terr.label[0]}" y="${terr.label[1]}" font-size="${size}" stroke-width="${size * 0.12}">${this.state.armies[t]}</text></svg>
