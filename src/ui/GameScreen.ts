@@ -4,8 +4,9 @@
 // O mapa ocupa a tela toda. Por cima dele ficam só a barra de domínio (em
 // cima), a bola da vez e poucos botões (embaixo). Atacar e mover abrem um
 // painel na base da tela.
-import { botAction } from '../game/bot';
+import { autoTurn, botAction } from '../game/bot';
 import { applyAction, attackTargets, canFortify, dieSides, fortifyTargets, movableFrom, pendingBoosts, reinforcementsFor, specialsOf, territoriesOf } from '../game/engine';
+import { canFullscreen, isFullscreen, toggleFullscreen } from './fullscreen';
 import { conquestOdds } from '../game/odds';
 import { describeObjective, objectiveProgress } from '../game/objectives';
 import { RULES } from '../game/rules';
@@ -27,13 +28,19 @@ import { TurnBall } from './TurnBall';
 import { TurnLog } from './TurnLog';
 
 const SAVE_KEY = 'conquista.save.v4';
-const FAST_KEY = 'conquista.fastBots';
+const SPEED_KEY = 'conquista.fastBots';
 const OVERLAY_KEY = 'conquista.bonusOverlay';
 
 /** Pausa (ms) antes de cada tipo de ação dos bots, para dar para acompanhar. */
 const BOT_DELAY: Record<Action['type'], number> = {
   place: 450, attack: 420, occupy: 300, endAttack: 200, fortify: 300, endTurn: 400, boost: 450,
 };
+/** Normal: dá para acompanhar, com os dados quando atacam você. Rápida: só os ataques no mapa. Turbo: vai direto à sua vez. */
+const BOT_SPEEDS = [
+  { label: 'Normal', times: 1 },
+  { label: 'Rápida', times: 3 },
+  { label: 'Turbo', times: 25 },
+];
 /** Segundos finais da vez: hora de reforçar os dados ou, se faltarem tropas, da votação. */
 const FINAL_SECONDS = 10;
 /** Quem encerra antes disso tem até este tempo para reforçar os dados. */
@@ -107,7 +114,7 @@ export class GameScreen {
   private lastTick = performance.now();
   private clockTimer = 0;
   private toastTimer = 0;
-  private fast = localStorage.getItem(FAST_KEY) === '1';
+  private speed = Math.min(BOT_SPEEDS.length - 1, Number(localStorage.getItem(SPEED_KEY)) || 0);
   private overlay = localStorage.getItem(OVERLAY_KEY) === '1';
   /** Reforço de dado que o próximo toque coloca. */
   private boostKind: SpecialKind = 'atk';
@@ -563,7 +570,7 @@ export class GameScreen {
   private scheduleBot() {
     if (this.destroyed || this.botTimer || this.defending || this.state.phase === 'over' || !this.isBotTurn() || !this.leads()) return;
     const next = botAction(this.state, this.gm);
-    const delay = (BOT_DELAY[next.type] + (this.starting ? BOT_ANNOUNCE_MS : 0)) / (this.fast ? 5 : 1);
+    const delay = (BOT_DELAY[next.type] + (this.starting ? BOT_ANNOUNCE_MS : 0)) / BOT_SPEEDS[this.speed].times;
     this.starting = false;
     this.botTimer = window.setTimeout(() => {
       this.botTimer = 0;
@@ -573,7 +580,7 @@ export class GameScreen {
       // Uma pessoa pode ter assumido o lugar do bot nesse meio tempo.
       if (this.isBotTurn() && this.state.phase !== 'over') {
         const action = botAction(this.state, this.gm);
-        const battle = action.type === 'attack' && this.attacksMe(action.to) && !this.fast ? this.foresee(action) : null;
+        const battle = action.type === 'attack' && this.attacksMe(action.to) && this.speed === 0 ? this.foresee(action) : null;
         if (battle) {
           const before = this.state;
           this.defending = true;
@@ -644,7 +651,7 @@ export class GameScreen {
     this.running = true;
     this.showBanner();
     this.ball.time(this.left, false);
-    if (!this.fast || !this.watching()) this.ball.announce();
+    if (this.speed === 0 || !this.watching()) this.ball.announce();
   }
 
   private tickClock() {
@@ -679,8 +686,9 @@ export class GameScreen {
     } else if (!this.watching() && (s.phase === 'attack' || s.phase === 'occupy' || s.phase === 'fortify')) {
       if (!this.hasBoosts()) return;
       this.stopBlitz(true);
-      if (s.phase === 'occupy') this.dispatch({ type: 'occupy', count: this.moveCount });
-      if (this.state.phase !== 'over') this.endTurn();
+      // Quem já escolheu quantas mandar fica com a sua escolha.
+      if (s.phase === 'occupy' && this.moveCount !== s.occupy!.min) this.dispatch({ type: 'occupy', count: this.moveCount });
+      if (this.state.phase !== 'over') this.finish('boost');
     }
   }
 
@@ -763,8 +771,34 @@ export class GameScreen {
 
   /** Vai para o próximo passo da vez: mover, reforçar os dados ou passar. */
   private nextStep() {
-    if (this.state.phase !== 'attack') return this.endTurn();
-    this.endTurn({ type: 'endAttack' });
+    if (this.state.phase === 'attack') return this.endTurn({ type: 'endAttack' });
+    this.finish(this.state.phase === 'boost' ? 'end' : 'boost');
+  }
+
+  /** Passa adiante; o que ficou sem decidir o jogo escolhe pelo melhor para quem joga. */
+  private finish(until: 'boost' | 'end') {
+    this.selected = this.target = null;
+    this.boostKind = 'atk';
+    this.auto(until);
+    if (this.state.phase === 'boost') this.left = Math.min(this.left, BOOST_SECONDS);
+    this.scheduleBot();
+  }
+
+  /** Faz as escolhas que faltam na vez e conta quais foram. */
+  private auto(until: 'boost' | 'end') {
+    const mine = !this.watching();
+    let moved = 0;
+    const boosted: string[] = [];
+    for (const action of autoTurn(this.state, this.gm, until)) {
+      if (!this.dispatch(action)) break;
+      if (action.type === 'fortify') moved += action.count;
+      if (action.type === 'boost') boosted.push(`${action.kind === 'atk' ? 'ataque' : 'defesa'} em ${this.map.territories[action.territory].name}`);
+    }
+    const parts = [moved ? `${armiesText(moved)} para a frente` : '', boosted.length > 2 ? `${boosted.length} reforços de dado` : boosted.length ? `dado de ${boosted.join(' e ')}` : ''].filter(Boolean);
+    const text = parts.length ? `O jogo escolheu: ${parts.join('; ')}.` : '';
+    if (!mine) return '';
+    if (text) this.flash(text);
+    return text;
   }
 
   private endTurn(action: Action = { type: 'endTurn' }) {
@@ -794,16 +828,8 @@ export class GameScreen {
     const voted = this.state.phase === 'reinforce' && human ? this.state.reinforcements : 0;
     this.turnLog.markTimeout(voted);
     if (voted) this.placeByVote();
-    for (let guard = 0; guard < 1000; guard++) {
-      const s = this.state;
-      if (s.phase === 'over' || s.current !== me) break;
-      let action: Action;
-      if (s.phase === 'reinforce' || s.phase === 'boost') action = botAction(s, this.gm);
-      else if (s.phase === 'occupy') action = { type: 'occupy', count: s.occupy!.min };
-      else action = { type: 'endTurn' };
-      if (!this.dispatch(action)) break;
-    }
-    if (human) this.flash(voted ? `Tempo esgotado: os adversários posicionaram ${armiesText(voted)}.` : 'Tempo esgotado: a vez passou.');
+    const chosen = this.state.current === me ? this.auto('end') : '';
+    if (human) this.flash(voted ? `Tempo esgotado: os adversários posicionaram ${armiesText(voted)}.` : `Tempo esgotado: a vez passou. ${chosen}`);
     this.scheduleBot();
   }
 
@@ -860,7 +886,7 @@ export class GameScreen {
       <h2>${name} foi eliminado</h2>
       <p>Você pode assistir à partida até o fim.</p>
       <div class="buttons"><button id="new">Nova partida</button><button id="watch" class="primary">Assistir</button></div>`);
-    m.querySelector<HTMLButtonElement>('#watch')!.onclick = () => { hideModal(); if (!this.net) this.setFast(true); };
+    m.querySelector<HTMLButtonElement>('#watch')!.onclick = () => { hideModal(); if (!this.net) this.setSpeed(BOT_SPEEDS.length - 1); };
     m.querySelector<HTMLButtonElement>('#new')!.onclick = () => { hideModal(); clearSave(); this.leave(); };
   }
 
@@ -885,7 +911,7 @@ export class GameScreen {
   private openMenu() {
     // A distância o jogo não para: os outros continuam.
     this.paused = !this.net;
-    const canFull = document.fullscreenEnabled;
+    const canFull = canFullscreen();
     const bots = this.leads() && this.state.players.some((p) => p.kind === 'bot');
     const m = showModal(`
       <h2>${this.net ? 'Menu' : 'Pausa'}</h2>
@@ -893,8 +919,8 @@ export class GameScreen {
         <button id="m-guide">${icon('help')}Regras do jogo</button>
         <button id="m-log">${icon('list')}Jogadas</button>
         <button id="m-fit">${icon('map')}Ver o mapa inteiro</button>
-        ${bots ? `<button id="m-speed">${icon('fast')}Bots: ${this.fast ? 'rápidos' : 'velocidade normal'}</button>` : ''}
-        ${canFull ? `<button id="m-full">${icon('expand')}${document.fullscreenElement ? 'Sair da tela cheia' : 'Tela cheia'}</button>` : ''}
+        ${bots ? `<button id="m-speed">${icon('fast')}Bots: velocidade ${BOT_SPEEDS[this.speed].label.toLowerCase()}</button>` : ''}
+        ${canFull ? `<button id="m-full">${icon(isFullscreen() ? 'shrink' : 'expand')}${isFullscreen() ? 'Sair da tela cheia' : 'Tela cheia'}</button>` : ''}
         ${this.net ? `<button id="m-share">${icon('people')}Copiar link da sala</button>` : ''}
         <button id="m-new">${icon('home')}${this.net ? 'Sair da partida' : 'Nova partida'}</button>
       </div>
@@ -907,11 +933,10 @@ export class GameScreen {
     on('#m-guide', () => this.openGuide());
     on('#m-log', () => { close(); this.openSheet('log'); });
     on('#m-fit', () => { close(); this.applyInsets(); this.view.fitToScreen(); });
-    on('#m-speed', () => { this.setFast(!this.fast); this.openMenu(); this.renderHud(); });
+    on('#m-speed', () => { this.setSpeed((this.speed + 1) % BOT_SPEEDS.length); this.openMenu(); this.renderHud(); });
     on('#m-full', () => {
       close();
-      const change = document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
-      change.catch(() => this.flash('O navegador não permitiu a tela cheia.'));
+      void toggleFullscreen();
     });
     on('#m-share', () => {
       close();
@@ -1008,9 +1033,9 @@ export class GameScreen {
     };
   }
 
-  private setFast(on: boolean) {
-    this.fast = on;
-    localStorage.setItem(FAST_KEY, on ? '1' : '0');
+  private setSpeed(speed: number) {
+    this.speed = speed;
+    localStorage.setItem(SPEED_KEY, String(speed));
     // A jogada que já estava esperando passa a valer na velocidade nova.
     if (!this.botTimer) return;
     clearTimeout(this.botTimer);
@@ -1053,9 +1078,14 @@ export class GameScreen {
     const tags = new Map<number, string>();
     if (move) tags.set(move.from, `−${this.moveCount}`).set(move.to, `+${this.moveCount}`);
     else if (!this.watching() && s.phase === 'attack' && this.selected !== null) {
-      for (const t of attackTargets(s, this.gm, this.selected)) tags.set(t, `${this.odds(this.selected, t)}%`);
+      if (this.showOdds()) for (const t of attackTargets(s, this.gm, this.selected)) tags.set(t, `${this.odds(this.selected, t)}%`);
     } else if (!this.watching() && s.phase === 'reinforce' && !this.undo.length) for (const t of this.lost()) tags.set(t, 'perdido');
     this.view.setTags(tags);
+  }
+
+  /** A chance de vencer só aparece jogando sozinho contra bots. */
+  private showOdds() {
+    return !this.net && this.humans().length === 1;
   }
 
   private odds(from: number, to: number) {
@@ -1139,6 +1169,12 @@ export class GameScreen {
   private announced = '';
   private bannerTimer = 0;
 
+  /** Quantos reforços são de ataque e quantos de defesa. */
+  private boostCount() {
+    const { atk, def } = this.state.boosts;
+    return `<span class="boost-count">${atk ? `<b>${icon('swords')}${atk} de ataque</b>` : ''}${def ? `<b>${icon('shield')}${def} de defesa</b>` : ''}</span>`;
+  }
+
   /** Aviso grande no começo de cada passo da própria vez. */
   private showBanner() {
     const s = this.state;
@@ -1153,7 +1189,7 @@ export class GameScreen {
       reinforce: [`Você ganhou ${armiesText(s.reinforcements)}`, 'Toque nos seus territórios para distribuir'],
       attack: ['Agora ataque!', 'Toque num território seu e depois num vizinho inimigo'],
       fortify: ['Agora mova as tropas', 'Cada tropa anda só um território. Toque de onde saem e para onde vão'],
-      boost: [`Você ganhou ${plural(s.boosts.atk + s.boosts.def, 'reforço', 'reforços')} de dado`, 'Toque no território seu que vai ficar mais forte. É permanente!'],
+      boost: [s.boosts.atk + s.boosts.def === 1 ? 'Você ganhou um reforço de dado' : `Você ganhou ${s.boosts.atk + s.boosts.def} reforços de dado`, `${this.boostCount()}Toque no território seu que vai ficar mais forte. É permanente!`],
     };
     const [title, hint] = texts[phase];
     const el = $('banner');
@@ -1204,9 +1240,13 @@ export class GameScreen {
         ${voters.map((h) => `<button data-voter="${h.id}" class="labeled ${this.vote!.voter === h.id ? 'on' : ''}"><span class="round">${symbolSvg(h.id, hex(h.color))}<em>${(this.vote!.ballots.get(h.id) ?? []).length}</em></span>${esc(h.name)}</button>`).join('')}
         ${canAct && s.phase === 'boost' ? boost('atk', 'swords', 'Ataque') + boost('def', 'shield', 'Defesa') : ''}
         ${canAct && !voters.length && this.undo.length ? small('a-undo', 'undo', 'Desfazer') : ''}
+        ${canAct && s.phase === 'reinforce' && !this.vote ? small('a-auto', 'layers', 'Automático') : ''}
+        ${canAct && !this.busy && (s.phase === 'attack' || s.phase === 'fortify') && this.stepsLeft() ? small('a-pass', 'fast', 'Encerrar') : ''}
         ${s.winMode === 'objective' && s.phase !== 'boost' && !voters.length ? small('a-objective', 'target', 'Objetivo', '', this.objectiveOwner() === null) : ''}
       </div>${main}`;
     const on = (root: HTMLElement, id: string, fn: () => void) => root.querySelector<HTMLButtonElement>(id)?.addEventListener('click', fn);
+    on(actions, '#a-auto', () => { const a = botAction(this.state, this.gm); if (a.type === 'place') this.placeTroops(a.territory, a.count); });
+    on(actions, '#a-pass', () => this.finish('end'));
     on(actions, '#a-undo', () => this.undoPlace());
     on(actions, '#a-objective', () => this.openSheet(this.sheet === 'objective' ? null : 'objective'));
     for (const kind of ['atk', 'def'] as const) on(actions, `#a-${kind}`, () => { this.boostKind = kind; this.renderHud(); });
@@ -1215,9 +1255,14 @@ export class GameScreen {
       b.onclick = () => { this.vote!.voter = this.vote!.voter === id ? null : id; this.renderHud(); };
     });
     on(actions, '#d-end-turn', () => this.nextStep());
-    actions.querySelectorAll<HTMLButtonElement>('[data-fast]').forEach((b) => { b.onclick = () => { this.setFast(b.dataset.fast === '1'); this.renderHud(); }; });
+    actions.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) => { b.onclick = () => { this.setSpeed(Number(b.dataset.speed)); this.renderHud(); }; });
     on(actions, '#d-new', () => this.leave());
     this.renderPanel();
+  }
+
+  /** Ainda há passos antes de passar a vez, então vale um atalho. */
+  private stepsLeft() {
+    return this.hasBoosts() || (this.state.phase === 'attack' && canFortify(this.state, this.gm));
   }
 
   private hudContent(): { caption: string; main: string } {
@@ -1226,7 +1271,7 @@ export class GameScreen {
     if (s.phase === 'over') return { caption: `${esc(s.players[s.winner!].name)} venceu a partida`, main: big('d-new', `${icon('play')}Nova partida`) };
     if (this.vote?.voter != null) return { caption: `${this.net ? 'Votação!' : `<b>${esc(s.players[this.vote.voter].name)}</b>:`} Escolha até ${MAX_VOTES} territórios de ${esc(s.players[s.current].name)}`, main: '' };
     if (this.watching() && (!this.isBotTurn() || !this.leads())) return { caption: this.feed || `Vez de ${esc(s.players[s.current].name)}`, main: '' };
-    if (this.watching()) return { caption: this.feed, main: `<div class="speed" role="group" aria-label="Velocidade dos bots"><div class="segmented"><span>Bots</span>${([['Normal', 'play', false], ['Rápida', 'fast', true]] as const).map(([label, name, fast]) => `<button data-fast="${fast ? 1 : 0}" class="${this.fast === fast ? 'on' : ''}" aria-pressed="${this.fast === fast}">${icon(name)}${label}</button>`).join('')}</div></div>` };
+    if (this.watching()) return { caption: this.feed, main: `<div class="speed" role="group" aria-label="Velocidade dos bots"><span>Bots</span><div class="segmented">${BOT_SPEEDS.map(({ label }, i) => `<button data-speed="${i}" class="${this.speed === i ? 'on' : ''}" aria-pressed="${this.speed === i}">${label}</button>`).join('')}</div></div>` };
     if (this.vote) return { caption: 'Votação aberta! Posicione já as suas tropas', main: '' };
     // O botão diz qual é o próximo passo.
     const next = s.phase === 'attack' && canFortify(s, this.gm) ? 'Mover tropas' : this.hasBoosts() ? 'Reforçar dados' : 'Passar a vez';
@@ -1264,11 +1309,11 @@ export class GameScreen {
       const b = this.lastBattle;
       const atkSides = dieSides(s.atkLevel[from!]), defSides = dieSides(s.defLevel[to!]);
       const rolled = b && b.from === from && b.to === to && !this.rolling ? b : null;
-      const odds = this.odds(from!, to!);
+      const middle = this.showOdds() ? `<b>${this.odds(from!, to!)}%</b><span>de vencer</span>` : icon('swords');
       // Quantos dados cada lado joga na próxima rolagem.
       const nAtk = Math.min(RULES.maxAttackDice, s.armies[from!] - 1), nDef = Math.min(RULES.maxDefenseDice, s.armies[to!]);
       el.innerHTML = `
-        <div class="versus">${this.portrait(from!, atkSides)}<div class="odds"><b>${odds}%</b><span>de vencer</span></div>${this.portrait(to!, defSides)}</div>
+        <div class="versus">${this.portrait(from!, atkSides)}<div class="odds">${middle}</div>${this.portrait(to!, defSides)}</div>
         ${this.effectsHtml(to!)}
         ${diceHtml([rolled ? lossText(rolled.atkLoss) : `Ataque: ${plural(nAtk, 'dado', 'dados')}`, rolled ? lossText(rolled.defLoss) : `Defesa: ${plural(nDef, 'dado', 'dados')}`])}
         <div class="panel-actions">

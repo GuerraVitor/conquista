@@ -1,6 +1,6 @@
 // Bot heurístico. É determinístico (não sorteia nada): dado o mesmo estado,
 // escolhe sempre a mesma ação. O azar fica só nos dados do motor.
-import { attackTargets, dieSides, fortifyTargets, movableFrom, territoriesOf, boostBlocker } from './engine';
+import { applyAction, attackTargets, dieSides, fortifyTargets, movableFrom, territoriesOf, boostBlocker } from './engine';
 import type { Action, GameMap, GameState } from './types';
 
 interface Ctx {
@@ -32,6 +32,23 @@ export function botAction(s: GameState, map: GameMap): Action {
     default:
       throw new Error(`bot não sabe jogar na fase ${s.phase}`);
   }
+}
+
+/**
+ * O que falta decidir na vez, escolhido pelo melhor cenário de quem joga. Nunca ataca sozinho.
+ * `until` = 'boost' para antes dos reforços de dado; 'end' vai até passar a vez.
+ */
+export function autoTurn(start: GameState, map: GameMap, until: 'boost' | 'end'): Action[] {
+  const actions: Action[] = [];
+  // Quem já moveu alguma tropa fez a sua escolha: o resto fica onde está.
+  const moved = start.phase === 'fortify' && start.frozen.some((n) => n > 0);
+  let s = start;
+  while (s.phase !== 'over' && s.current === start.current && !(until === 'boost' && s.phase === 'boost') && actions.length < 1000) {
+    const action: Action = s.phase === 'attack' ? { type: 'endAttack' } : s.phase === 'fortify' && moved ? { type: 'endTurn' } : botAction(s, map);
+    actions.push(action);
+    s = applyAction(s, map, action).state;
+  }
+  return actions;
 }
 
 // ---- Avaliação --------------------------------------------------------------
@@ -164,13 +181,15 @@ function frontDistance(ctx: Ctx): number[] {
 function bestFortify(ctx: Ctx): Action {
   const { s, map, mine } = ctx;
   const dist = frontDistance(ctx);
-  let best: { from: number; to: number; count: number } | null = null;
+  let best: { from: number; to: number; count: number; need: number } | null = null;
   for (const from of mine) {
     if (dist[from] === 0 || movableFrom(s, from) === 0) continue;
     for (const to of fortifyTargets(s, map, from)) {
       if (dist[from] - dist[to] <= 0) continue;
       const count = movableFrom(s, from);
-      if (!best || count > best.count) best = { from, to, count };
+      // Entre dois destinos, o que está mais ameaçado.
+      const need = pressure(ctx, to) - s.armies[to];
+      if (!best || count > best.count || (count === best.count && need > best.need)) best = { from, to, count, need };
     }
   }
   return best ? { type: 'fortify', from: best.from, to: best.to, count: best.count } : { type: 'endTurn' };

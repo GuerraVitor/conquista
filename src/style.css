@@ -120,6 +120,9 @@ kbd { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 5px; backg
 #bonus-toggle[aria-checked='true'] { background: var(--gold); border-color: var(--gold); color: #4a3300; }
 #bonus-toggle[hidden] { display: none; }
 /* Controle de zoom */
+#full { position: fixed; z-index: 3; top: calc(12px + var(--sat)); right: calc(12px + var(--sar)); }
+#full[hidden], .playing.panel-open #full { display: none; }
+.playing #full { z-index: 2; top: auto; right: calc(18px + var(--sar)); bottom: calc(217px + var(--sab)); }
 #zoom { position: fixed; z-index: 2; left: calc(12px + var(--sal)); bottom: calc(218px + var(--sab)); display: flex; align-items: center; height: 42px; border-radius: 21px; background: var(--night); border: 2px solid #ffffff59; }
 #zoom[hidden], .panel-open #zoom { display: none; }
 #zoom > button { display: grid; place-items: center; height: 100%; min-width: 38px; padding: 0; background: none; color: #fff; font-size: calc(16px * var(--t)); font-weight: 700; }
@@ -183,9 +186,9 @@ kbd { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 5px; backg
 /* Velocidade dos bots: a opção em uso fica branca */
 .speed { pointer-events: auto; text-align: center; font-size: calc(15px * var(--t)); text-shadow: 0 1px 3px var(--night); }
 .speed .segmented { min-height: 58px; align-items: center; border-radius: 20px; }
-.speed .segmented > span { padding: 0 4px 0 10px; color: var(--ink-2); }
-.speed button { display: flex; align-items: center; gap: 5px; min-height: 50px; padding: 4px 10px; border-radius: 16px; font-size: calc(16px * var(--t)); text-shadow: none; }
-.speed .icon { width: 20px; height: 20px; }
+.speed { position: relative; }
+.speed > span { position: absolute; left: 14px; bottom: calc(100% + 4px); }
+.speed button { min-height: 50px; padding: 4px 13px; border-radius: 16px; font-size: calc(16px * var(--t)); text-shadow: none; }
 .panel-actions .round { width: 60px; height: 60px; }
 .panel-title { text-align: center; font-size: calc(20px * var(--t)); line-height: 1.2; }
 .slider { display: flex; align-items: center; gap: 14px; margin: 12px 0 14px; }
@@ -200,6 +203,10 @@ kbd { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 5px; backg
 .effects .icon { width: 18px; height: 18px; }
 #banner .lost-note { margin-top: 8px; color: #b3262e; }
 #banner .lost-note b { display: inline; font-size: inherit; }
+#banner .boost-count { display: flex; justify-content: center; gap: 8px; margin: 8px 0; }
+#banner .boost-count b { display: flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 14px; background: var(--gold); color: #4a3300; font-size: calc(19px * var(--t)); }
+#banner .boost-count .icon { width: 20px; height: 20px; }
+.versus .odds > .icon { display: block; width: 44px; height: 44px; color: #fff; }
 
 /* ---- Gavetas: jogadores, jogadas e objetivo ---- */
 #sheet-back { position: fixed; inset: 0; z-index: 5; background: #0b1a2b99; }
@@ -405,6 +412,8 @@ kbd { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 5px; backg
   .ball-tag { max-width: 150px; }
   .ball-tag .sym { width: 18px; height: 18px; }
   #bonus-toggle { bottom: 204px; min-height: 56px; border-radius: 28px; padding: 6px 20px 6px 16px; }
+  .playing #full { bottom: 270px; }
+  .playing #toast { top: 172px; }
   #zoom { bottom: 270px; height: 52px; border-radius: 26px; }
   #zoom > button { min-width: 48px; }
   #zoom > #z-now { min-width: 68px; }

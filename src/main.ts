@@ -18,6 +18,7 @@ import type { MapData } from './map/types';
 import { NetPlay } from './net/NetPlay';
 import { codeFromUrl, Room } from './net/room';
 import { $ } from './ui/dom';
+import { setupFullscreenButton } from './ui/fullscreen';
 import { GameScreen, loadSave } from './ui/GameScreen';
 import { hostLobby, joinLobby, savedName } from './ui/lobby';
 import { MAX_TURN_SECONDS, showSetup } from './ui/setup';
@@ -25,6 +26,7 @@ import { MAX_TURN_SECONDS, showSetup } from './ui/setup';
 const BASE = import.meta.env.BASE_URL;
 
 async function start() {
+  setupFullscreenButton();
   // As fontes precisam estar prontas antes de o canvas desenhar os textos.
   const fonts = Promise.all([600, 700, 800].map((w) => document.fonts.load(`${w} 14px "Barlow Semi Condensed"`))).catch(() => undefined);
   let screen: GameScreen | null = null;

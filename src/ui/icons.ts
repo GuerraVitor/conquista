@@ -12,6 +12,7 @@ const PATHS = {
   right: '<path d="M9 5l7 7-7 7"/>',
   undo: '<path d="M9 5L4 10l5 5M4 10h10a5 5 0 010 10h-3"/>',
   map: '<path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2zM9 4v14M15 6v14"/>',
+  shrink: '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>',
   expand: '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
   home: '<path d="M4 11l8-7 8 7M6 9.500V20h12V9.500"/>',
   gear: '<path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/>',
