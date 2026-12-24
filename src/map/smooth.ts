@@ -2,8 +2,7 @@
 // arredondados (Chaikin), aplicados a cada arco da topologia. Como os arcos são
 // compartilhados entre vizinhos, não abre buracos nem sobreposições.
 //
-// Usado no navegador (gerador de mapas) e nos scripts de build (fundo pintado),
-// por isso só usa TypeScript "apagável" e não importa nada.
+// Usado pelo gerador de mapas, no navegador.
 
 /** Nível de detalhe: "world" para mapas grandes (mundo, continentes enormes), "detail" para recortes. */
 export type DetailLevel = 'world' | 'detail';
@@ -14,7 +13,7 @@ export const SMOOTH: Record<DetailLevel, { tol: number; iterations: number }> = 
   detail: { tol: 0.6, iterations: 2 },
 };
 
-/** Recortes com mais área que isto usam o nível "world" (e o fundo em meia resolução). */
+/** Recortes com mais área que isto usam o nível "world". */
 export const WORLD_LEVEL_MIN_KM2 = 25e6;
 
 type Pt = [number, number];

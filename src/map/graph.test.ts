@@ -37,7 +37,8 @@ describe('mapa do mundo gerado (enorme)', () => {
 
   it('tem rotas marítimas clássicas', () => {
     const adj = buildAdjacency(world);
-    const id = (name: string) => world.territories.find((t) => t.name === name)!.id;
+    // Pelo país principal quando o território tem apelido (names.ts).
+    const id = (name: string) => (world.territories.find((t) => t.name === name) ?? world.territories.find((t) => t.countries[0] === name))!.id;
     const linked = (a: string, b: string) => adj[id(a)].some((n) => n.id === id(b));
     expect(linked('Alasca', 'Sibéria')).toBe(true);
     expect(linked('Espanha', 'Marrocos')).toBe(true);

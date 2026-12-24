@@ -7,6 +7,7 @@ import { isConnected } from './graph';
 const atlas = JSON.parse(readFileSync('public/maps/atlas.json', 'utf8')) as Atlas;
 
 const CASES: [string, MapConfig][] = [
+  ['tabuleiro', { scope: { kind: 'board' }, size: 'medium' }],
   ['mundo pequeno', { scope: { kind: 'world' }, size: 'small' }],
   ['mundo médio', { scope: { kind: 'world' }, size: 'medium' }],
   ['mundo enorme', { scope: { kind: 'world' }, size: 'huge' }],
@@ -38,13 +39,13 @@ describe('generateMap', () => {
       }
       expect(isConnected(map)).toBe(true);
       expect(map.groups.length).toBeGreaterThanOrEqual(2);
-      expect(map.territories.some((t) => t.income > 0)).toBe(true);
+      expect(map.territories.some((t) => t.special !== null)).toBe(true);
       // Determinístico.
       expect(JSON.stringify(generateMap(atlas, config).territories.map((t) => t.name))).toBe(JSON.stringify(map.territories.map((t) => t.name)));
       if (process.env.SHOW_MAPS) {
         console.log(`\n== ${label}: ${n} territórios, ${map.groups.length} grupos, ${ms} ms`);
         for (const g of map.groups) {
-          console.log(`  ${g.name}: ${g.territories.map((t) => map.territories[t].name + (map.territories[t].income ? `($${map.territories[t].income})` : '')).join(', ')}`);
+          console.log(`  ${g.name}: ${g.territories.map((t) => map.territories[t].name + (map.territories[t].special ? `(${map.territories[t].special})` : '')).join(', ')}`);
         }
       }
     }, 30000);

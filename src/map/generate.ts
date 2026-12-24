@@ -4,6 +4,8 @@
 import { feature, merge, mesh } from 'topojson-client';
 import type { MultiPolygon, Polygon } from 'geojson';
 import { CONTINENT_NAMES, SUBREGION_NAMES, type Atlas } from './atlas';
+import { BOARD, BOARD_GROUPS, BOARD_ROUTES, boardShift, boardTerritoryOf } from './board';
+import { CENTER_NAME, countryNickname, DIRECTION_NAMES, regionNickname } from './names';
 import { smoothTopology, WORLD_LEVEL_MIN_KM2, type DetailLevel } from './smooth';
 import type { Group, Link, MapData, Poly, Territory } from './types';
 
@@ -21,6 +23,10 @@ export function smoothedAtlas(atlas: Atlas, level: DetailLevel): Atlas {
 }
 
 export type MapScope =
+  /** O tabuleiro atual do jogo, montado à mão (board.ts). */
+  | { kind: 'board' }
+  // Os recortes abaixo são gerados automaticamente. Estão fora da interface por
+  // enquanto, guardados para mapas de outros formatos e tamanhos.
   | { kind: 'world' }
   | { kind: 'continents'; ids: string[] }
   | { kind: 'countries'; a3s: string[] }
@@ -46,6 +52,7 @@ const SPECIAL_SHARE = 0.25;
 export function selectUnits(atlas: Atlas, scope: MapScope): number[] {
   const all = atlas.units.map((_, i) => i);
   switch (scope.kind) {
+    case 'board': return all.filter((u) => boardTerritoryOf(atlas.units[u]) >= 0);
     case 'world':
       return all;
     case 'continents': {
@@ -68,6 +75,7 @@ export function selectUnits(atlas: Atlas, scope: MapScope): number[] {
 
 /** Número de territórios para um recorte e tamanho (limitado pelas unidades disponíveis). */
 export function targetCount(atlas: Atlas, config: MapConfig): number {
+  if (config.scope.kind === 'board') return BOARD.length;
   const n = usableUnits(atlas, selectUnits(atlas, config.scope)).length;
   return Math.max(Math.min(n, 4), Math.min(n, SIZE_TARGETS[config.size]));
 }
@@ -398,7 +406,7 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
   const inScope = new Set(units);
   const target = targetCount(atlas, config);
   const U = atlas.units;
-  // Recortes grandes usam contornos mais simples (e o fundo em meia resolução).
+  // Recortes grandes usam contornos mais simples.
   const level: DetailLevel = units.reduce((s, u) => s + U[u].area, 0) > WORLD_LEVEL_MIN_KM2 ? 'world' : 'detail';
   const geo = smoothedAtlas(atlas, level);
 
@@ -445,6 +453,9 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
   };
   const a3Of = (key: string) => key.slice(0, key.indexOf('|'));
 
+  const board = config.scope.kind === 'board';
+  if (board) assignBoard(clusters, atlas);
+  else {
   // Fase 0: ilhas e unidades minúsculas entram num vizinho (de preferência do mesmo país).
   const avgWeight = [...clusters.values()].reduce((s, c) => s + c.weight, 0) / target;
   absorbSmall(clusters, avgWeight * 0.3, avgWeight * 0.04, (a, b) => {
@@ -464,6 +475,7 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
     const penalty = A.sub === B.sub ? 1 : A.cont === B.cont ? 4 : 60;
     return (a.weight + b.weight) * penalty * seaFactor(km);
   });
+  }
 
   // ---- Territórios ---------------------------------------------------------
   // Área de cada país|parte no recorte (para saber se um território tem o país inteiro).
@@ -505,7 +517,11 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
     const whole = topArea >= keyArea.get(topKey)! * 0.97
       || (bestPiece.get(topKey)!.c === c && topArea >= keyArea.get(topKey)! * 0.4);
     const biggestUnit = c.units.filter((u) => realKey(u) === topKey).reduce((x, y) => (U[y].area > U[x].area ? y : x));
-    const name = whole && config.scope.kind !== 'regions' ? topPart || countryName(topA3) : U[biggestUnit].name;
+    // Territórios que juntam vários países ou estados ganham um apelido (names.ts).
+    const area = ranked.reduce((s, [, a]) => s + a, 0);
+    const name = board ? BOARD[boardTerritoryOf(U[c.units[0]])].name : whole && config.scope.kind !== 'regions'
+      ? topPart || countryNickname(countryName(topA3), ranked.map(([a3, a]) => [countryName(a3), a / area]))
+      : regionNickname(U[biggestUnit].name, U[biggestUnit].area / area);
     const largestPoly = polys.reduce((a, b) => (ringArea(b.outer) > ringArea(a.outer) ? b : a));
     territories.push({
       id,
@@ -515,7 +531,7 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
       areaKm2: Math.round(c.area),
       label: labelPoint(largestPoly),
       polys,
-      income: 0,
+      special: null,
     });
     weights.push(c.units.reduce((s, u) => s + U[u].weight, 0));
     // Guarda o estado de referência para nomes repetidos.
@@ -610,7 +626,14 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
     }
     return best;
   };
-  for (let i = 0; i < territories.length; i++) {
+  if (board) {
+    const id = (name: string) => territories.findIndex((t) => t.name === name);
+    for (const { a, b, wrap } of BOARD_ROUTES) {
+      const i = Math.min(id(a), id(b)), j = Math.max(id(a), id(b));
+      addLink({ a: i, b: j, type: 'sea', pts: [territories[i].label, territories[j].label], ...(wrap ? { wrap } : {}) });
+    }
+  }
+  for (let i = 0; i < territories.length && !board; i++) {
     for (let j = i + 1; j < territories.length; j++) {
       if (linkSet.has(key(i, j))) continue;
       const c = closest(i, j, seaPx);
@@ -644,19 +667,18 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
   }
 
   // ---- Grupos (bônus) ------------------------------------------------------
-  const { groups, noun: groupNoun } = buildGroups(atlas, territories, list.filter((c) => unitTerritory.has(c.units[0])), links, config);
+  const { groups, noun: groupNoun } = board ? boardGroups(territories) : buildGroups(atlas, territories, list.filter((c) => unitTerritory.has(c.units[0])), links, config);
   for (const g of groups) for (const t of g.territories) territories[t].group = g.id;
 
-  // Fronteiras entre territórios e contorno de cada grupo, direto da topologia.
-  // Território de cada lado: fronteira quando muda (ou no litoral, a === b).
+  // Linhas direto da topologia, conforme o território de cada lado (no litoral, a === b).
   const terrOf = (u: number) => unitTerritory.get(u);
-  const borders = borderLines(geo, (a, b) =>
-    (terrOf(a) !== undefined || terrOf(b) !== undefined) && (a === b || terrOf(a) !== terrOf(b)));
+  const groupOf = (u: number) => territories[terrOf(u)!].group;
+  const inland = (a: number, b: number) => terrOf(a) !== undefined && terrOf(b) !== undefined && terrOf(a) !== terrOf(b);
+  const borders = borderLines(geo, (a, b) => inland(a, b) && groupOf(a) === groupOf(b));
+  const divides = borderLines(geo, (a, b) => inland(a, b) && groupOf(a) !== groupOf(b));
+  // Litoral, ou limite do recorte (só um dos lados está no mapa).
+  const coastline = borderLines(geo, (a, b) => (a === b ? terrOf(a) !== undefined : (terrOf(a) === undefined) !== (terrOf(b) === undefined)));
   for (const g of groups) {
-    const groupOf = (u: number) => (terrOf(u) === undefined ? undefined : territories[terrOf(u)!].group);
-    // Contorno do grupo: linhas com o grupo de um lado e outra coisa (ou o mar) do outro.
-    g.outline = borderLines(geo, (a, b) =>
-      (groupOf(a) === g.id || groupOf(b) === g.id) && (a === b || groupOf(a) !== groupOf(b)));
     // Rótulo: no território mais perto do centro do grupo (ponderado pela área).
     let cx = 0, cy = 0, total = 0;
     for (const t of g.territories) {
@@ -676,9 +698,25 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
     specials.push(...g.territories.slice().sort((a, b) => weights[b] - weights[a] || a - b).slice(0, want));
   }
   specials.sort((a, b) => weights[b] - weights[a] || a - b);
-  specials.forEach((t, i) => {
-    territories[t].income = i < specials.length / 3 ? 3 : i < (2 * specials.length) / 3 ? 2 : 1;
-  });
+  specials.forEach((t, i) => { territories[t].special = i % 2 ? 'def' : 'atk'; });
+  if (board) for (const t of territories) t.special = BOARD.find((b) => b.name === t.name)!.special ?? null;
+
+  if (board) {
+    // Aproxima os continentes. Fronteiras por terra ficam sempre no mesmo bloco ou bem perto.
+    const move = (ring: number[], [dx, dy]: [number, number]) => ring.map((v, i) => v + (i % 2 ? dy : dx));
+    const at = territories.map((t) => t.label);
+    for (const t of territories) {
+      const d = boardShift(t.name);
+      t.polys = t.polys.map((p) => ({ outer: move(p.outer, d), holes: p.holes.map((h) => move(h, d)) }));
+      t.label = [t.label[0] + d[0], t.label[1] + d[1]];
+    }
+    for (const g of groups) g.label = territories[at.indexOf(g.label)].label;
+    for (const l of links) if (l.type === 'sea') l.pts = [territories[l.a].label, territories[l.b].label];
+    const moved = territories.map((t) => bbox([t.polys[0]]));
+    [0, 1].forEach((k) => { bounds[k] = Math.min(...moved.map((b) => b[k])); bounds[k + 2] = Math.max(...moved.map((b) => b[k + 2])); });
+    // As linhas da topologia ficaram no lugar antigo, e as peças não usam.
+    borders.length = divides.length = coastline.length = 0;
+  }
 
   const margin = Math.max(bounds[2] - bounds[0], bounds[3] - bounds[1]) * 0.03;
   return {
@@ -692,6 +730,30 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
     territories,
     links,
     borders,
+    divides,
+    coastline,
+  };
+}
+
+/** Junta as unidades do atlas nos territórios do tabuleiro. */
+function assignBoard(clusters: Map<number, Cluster>, atlas: Atlas) {
+  const byTerritory = new Map<number, Cluster>();
+  for (const c of [...clusters.values()].sort((a, b) => a.id - b.id)) {
+    const t = boardTerritoryOf(atlas.units[c.id]);
+    const host = byTerritory.get(t);
+    if (!host) { byTerritory.set(t, c); continue; }
+    host.units.push(...c.units);
+    host.area += c.area;
+    for (const [k, a] of c.byA3) host.byA3.set(k, (host.byA3.get(k) ?? 0) + a);
+    clusters.delete(c.id);
+  }
+}
+
+function boardGroups(territories: Territory[]): { groups: Group[]; noun: string } {
+  const groupOf = new Map(BOARD.map((b) => [b.name, b.group]));
+  return {
+    noun: 'continente',
+    groups: BOARD_GROUPS.map((g) => ({ ...g, territories: territories.filter((t) => groupOf.get(t.name) === g.id).map((t) => t.id), label: [0, 0] as [number, number] })),
   };
 }
 
@@ -752,7 +814,6 @@ function buildGroups(atlas: Atlas, territories: Territory[], clusters: Cluster[]
       id,
       name: id.split('+').map(level.name).join(' e '),
       territories: territories.filter((_, i) => merged[i] === id).map((t) => t.id),
-      outline: [],
       label: [0, 0] as [number, number],
     }));
     return { groups, noun: level === levels[0] ? 'continente' : 'região' };
@@ -801,11 +862,10 @@ function clusterGroups(territories: Territory[], links: Link[], k: number): Grou
   const all = center(territories.map((t) => t.id));
   const xs = territories.map((t) => t.label[0]), ys = territories.map((t) => t.label[1]);
   const spanX = Math.max(...xs) - Math.min(...xs) || 1, spanY = Math.max(...ys) - Math.min(...ys) || 1;
-  const DIRS = ['Leste', 'Sudeste', 'Sul', 'Sudoeste', 'Oeste', 'Noroeste', 'Norte', 'Nordeste'];
   const groups = [...clusters.values()].map((c) => {
     const [cx, cy] = center(c.units);
     const dx = (cx - all[0]) / spanX, dy = (cy - all[1]) / spanY;
-    const dir = Math.hypot(dx, dy) < 0.12 ? 'Centro' : DIRS[(Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 8) % 8];
+    const dir = Math.hypot(dx, dy) < 0.12 ? CENTER_NAME : DIRECTION_NAMES[(Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 8) % 8];
     const main = c.units.reduce((x, y) => (territories[y].areaKm2 > territories[x].areaKm2 ? y : x));
     return { dir, main, units: c.units.slice().sort((a, b) => a - b) };
   });
@@ -815,7 +875,6 @@ function clusterGroups(territories: Territory[], links: Link[], k: number): Grou
       id: `g${g.main}`,
       name: dup ? `${g.dir} (${territories[g.main].name})` : g.dir,
       territories: g.units,
-      outline: [],
       label: [0, 0] as [number, number],
     };
   });

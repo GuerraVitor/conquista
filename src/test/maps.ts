@@ -8,7 +8,7 @@ import { generateMap, type MapConfig } from '../map/generate';
 let atlas: Atlas | null = null;
 const cache = new Map<string, GameMap>();
 
-export function testMap(config: MapConfig = { scope: { kind: 'world' }, size: 'medium' }): GameMap {
+export function testMap(config: MapConfig = { scope: { kind: 'board' }, size: 'medium' }): GameMap {
   const key = JSON.stringify(config);
   if (!cache.has(key)) {
     atlas ??= JSON.parse(readFileSync('public/maps/atlas.json', 'utf8')) as Atlas;

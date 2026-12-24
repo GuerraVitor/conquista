@@ -1,65 +1,82 @@
 # Conquista
 
-Jogo de estratégia por turnos no navegador: conquiste territórios num mapa do mundo real, ilustrado como um jogo de tabuleiro (biomas, montanhas, florestas, desertos e pontos turísticos), com o tamanho real dos continentes (projeção Equal Earth).
+Jogo de estratégia por turnos no navegador, para celular e computador: conquiste territórios num mapa-múndi de peças que se encaixam, com tamanhos proporcionais aos dos países de verdade.
 
 ## Como jogar
 
-**Mapa**: na tela de nova partida, escolha o recorte e o tamanho (o mapa ao fundo mostra a pré-visualização):
-- **Recorte**: mundo inteiro, alguns continentes, alguns países, ou um país dividido por estados (dá para escolher só algumas regiões dele, como Nordeste + Sudeste).
-- **Tamanho**: pequeno (~24 territórios), médio (~48), grande (~72) ou enorme (~100). O tamanho não depende do número de jogadores: países grandes são divididos por estados quando sobram territórios, e países pequenos são agrupados quando faltam.
+O mapa tem 48 territórios em 6 continentes. De 2 a 10 participantes, pessoas (no mesmo aparelho) ou bots. Em **Opções** dá para mudar nomes, cores, vitória e tempo.
 
-De 2 a 10 participantes, humanos (no mesmo computador) ou bots. Cada turno tem três fases:
+Na primeira partida o jogo resume os passos da vez, e avisa cada um deles durante a jogada. O botão **?** abre o guia de regras a qualquer momento.
 
-1. **Reforço**: você recebe metade dos seus territórios em exércitos (mínimo 3), mais o bônus de cada continente (ou região, nos recortes) que dominar por inteiro. Clique nos seus territórios para posicioná-los (<kbd>Shift</kbd>+clique põe todos).
-2. **Ataque**: selecione um território seu com 2 ou mais exércitos e clique num vizinho inimigo. O ataque usa até 3 dados e a defesa até 2; os maiores são comparados e o empate é da defesa. <kbd>Shift</kbd>+clique ataca até conquistar.
-3. **Remanejamento**: mova exércitos entre territórios vizinhos seus. Cada exército só se move uma vez por turno.
+Cada vez dura no máximo 3 minutos. A **bola da vez**, no canto inferior esquerdo, mostra quem joga, o tempo e as tropas a posicionar; dá para arrastá-la.
 
-**Polos econômicos e loja de dados**: os territórios de maior PIB de cada continente (moeda dourada no mapa) rendem de 1 a 3 moedas no início do turno de quem os domina. Com as moedas, abra a **Loja** (<kbd>L</kbd>) e clique num território seu para trocar o dado de ataque ou de defesa dele: d6 → d8 (4 moedas) → d10 (6) → d12 (9). Cada jogador pode ter até 3 territórios melhorados, e quem conquista um território melhorado herda os dados com um nível a menos.
+1. **Posicionar**: você recebe metade dos seus territórios em tropas (mínimo 3), mais o bônus de cada continente que dominar inteiro. Toque nos seus territórios; segurar posiciona várias, e **Desfazer** volta atrás. Na primeira rodada o reforço é menor para quem joga antes, para compensar a vantagem de começar.
+2. **Atacar**: toque num território seu com 2 ou mais tropas e num vizinho inimigo. **Uma vez** faz uma rolagem; **Atacar** vai até conquistar. O ataque usa até 3 dados e a defesa até 2; os maiores são comparados e o empate é da defesa.
+3. **Mover**: leva tropas entre territórios vizinhos seus. Cada tropa anda só um território por vez. No ataque não há esse limite.
 
-**Mostrar bônus** (<kbd>B</kbd>): liga uma camada com o contorno de cada continente e o valor do bônus, e destaca os polos econômicos. Dá para jogar com ela ligada.
+Os passos vêm sempre nessa ordem; o que não tiver nada a fazer é pulado.
+4. **Reforçar os dados**: ao encerrar, ou nos últimos 10 segundos, cada reforço novo aumenta um dado seu (d6 → d8 → d10 → d12).
+
+**Territórios especiais**: a medalha de espada reforça um dado de ataque; a de escudo, um de defesa. Você escolhe em qual território seu cada reforço entra, e pode somar vários no mesmo. A placa dourada mostra o dado. O reforço é permanente: só some se o território for conquistado, e aí quem ainda tiver o especial ganha outro. Cada especial mantém um reforço por jogador. Se o tempo acabar sem escolha, ele é colocado automaticamente.
+
+**Votação**: se faltarem 10 segundos e você ainda tiver tropas a posicionar, todos são avisados e cada adversário vota em até 4 territórios seus. Se o tempo acabar, as tropas que sobraram são divididas na proporção dos votos. Posicionar antes do fim cancela a votação.
+
+**Bônus**: o botão de olho acima da bola pinta cada continente de uma cor e abre a legenda com o valor e o seu progresso. Tocar num continente da legenda destaca só ele.
 
 **Vitória**:
-- **Objetivo secreto** (padrão): cada jogador recebe um objetivo sorteado, como dominar dois continentes (às vezes mais um à escolha), dominar uma porcentagem do mapa ou eliminar um adversário. Se outra pessoa eliminar o seu alvo, você passa a ter de dominar metade do mapa. Ganha quem cumprir o objetivo primeiro, no próprio turno.
+- **Objetivo secreto** (padrão): cada jogador recebe um objetivo sorteado. Se outra pessoa eliminar o seu alvo, você passa a ter de dominar metade do mapa. Ganha quem cumprir o objetivo primeiro, na própria vez.
 - **Conquistar tudo**: vence quem dominar todos os territórios.
 
-Com um só humano, o objetivo fica sempre visível no painel. Com vários, cada um vê o seu pelo botão "Meu objetivo" na própria vez. A partida fica salva no navegador.
+**A distância**: em **Com amigos**, crie uma sala e mande o link. Quem criou precisa manter o jogo aberto. As mensagens passam cifradas por relés públicos de MQTT (`src/net/`), sem servidor próprio.
 
-**Tempo por turno** (opcional, na tela de nova partida): a barra de cima mostra a contagem regressiva; se o tempo acabar, os reforços restantes são posicionados automaticamente e a vez passa.
+**Globo**: ao afastar bastante o zoom, o mapa vira uma esfera que gira (`src/map/Globe.ts`); ao aproximar, volta ao plano.
 
-**Jogadas**: o painel da direita resume cada turno (reforços, ataques com os dados de ataque e defesa e as perdas, conquistas, compras e remanejamentos). Mostra os dois últimos turnos; "Histórico" mostra todos, e o ✕ recolhe o painel.
+**No celular**: arraste com um dedo e aproxime com dois. Segurar o dedo num território alheio mostra os detalhes. A partida fica salva no aparelho.
 
-Atalhos: <kbd>Enter</kbd> avança a fase, <kbd>Esc</kbd> desfaz a seleção, <kbd>Home</kbd> volta ao mapa inteiro.
+**No computador**: <kbd>Enter</kbd> aciona o botão principal, <kbd>Esc</kbd> desfaz a seleção, <kbd>Z</kbd> desfaz o reforço, <kbd>B</kbd> mostra os bônus, <kbd>Home</kbd> volta ao mapa inteiro. <kbd>Shift</kbd>+clique posiciona tudo ou ataca até conquistar.
 
 ## Rodando
 
 ```bash
 npm install
 npm run dev        # http://localhost:5173
+npm run dev:celular  # abre também na rede local, para testar no celular
+npm run dev:usb      # Android no cabo USB: abre o jogo direto no celular
 npm test
 npm run build      # gera dist/ (GitHub Pages)
 ```
 
 ## Mapas
 
-Os dados ficam prontos em `public/maps/` e já estão no repositório: o **atlas** (`atlas.json`, ~4.500 estados/províncias do mundo já projetados), o **fundo ilustrado** (`base/`, visão geral + blocos em resolução cheia) e os **símbolos** (`symbols.json`). Os mapas jogáveis são gerados no navegador a partir do atlas, em menos de meio segundo. Para refazer os dados (nesta ordem):
+O tabuleiro está em `src/map/board.ts`: territórios, continentes, especiais e rotas marítimas, escolhidos à mão para o jogo ser justo. O bônus de cada continente é calculado pelo tamanho e pelo número de entradas (`groupBonus`, em `src/game/rules.ts`). As peças de cada mapa ficam em `src/map/pieces/*.json`, separadas do desenho.
 
 ```bash
-npm run maps:fetch    # baixa o Natural Earth para data/raw/ (~300 MB, fora do git)
-npm run maps:build    # estados/províncias -> public/maps/atlas.json
-npm run maps:style    # fundo ilustrado e símbolos -> public/maps/base/ e symbols.json (~40 s)
+npm run maps:pieces -- --board  # refaz o encaixe depois de mudar o tabuleiro
+npm run maps:justica            # bots jogam milhares de partidas e medem a isonomia
 ```
 
-O fundo (`scripts/build-style.mjs`) classifica cada pixel num bioma a partir do raster Natural Earth (relevo + vegetação) e dos polígonos de desertos, pinta com cores chapadas e recorta pelos **mesmos contornos suavizados** que o jogo desenha (`src/map/smooth.ts`: Douglas-Peucker + cantos arredondados de Chaikin em cada arco da topologia, então vizinhos continuam encaixados). Mapas grandes usam contornos mais simples e o fundo em meia resolução; recortes usam o detalhe completo. Montanhas são postas nas cordilheiras do Natural Earth onde o relevo sombreado varia muito; árvores, onde há floresta; dunas, nos desertos; cada nível de zoom tem sua própria grade de símbolos.
+Os apelidos dos territórios são sorteados a cada partida em `src/map/boardNames.ts`.
+
+**Outros mapas**: o gerador de recortes (continentes, países, estados, de 24 a 100 territórios) continua no código, com vários encaixes prontos, mas fora da tela inicial. Para religar, mude `OTHER_MAPS` em `src/map/readyMaps.ts`.
+
+Os dados geográficos ficam em `public/maps/atlas.json` (~4.500 estados e províncias já projetados). Para refazê-los:
+
+```bash
+npm run maps:fetch    # baixa o Natural Earth para data/raw/ (fora do git)
+npm run maps:build    # estados/províncias -> public/maps/atlas.json
+```
+
+Os contornos são suavizados em `src/map/smooth.ts` (Douglas-Peucker + cantos arredondados de Chaikin em cada arco da topologia, então vizinhos continuam encaixados). Mapas grandes usam contornos mais simples; recortes usam o detalhe completo. O litoral e a seleção são desenhados por fora das formas, para não encolher ilhas e países pequenos.
 
 O atlas (`scripts/build-atlas.mjs`) guarda, para cada estado/província: país, continente (a Rússia a leste dos Urais conta como Ásia; partes distantes como a Guiana Francesa usam o continente dos vizinhos), região do país, área, peso econômico (PIB do país repartido pela população das cidades), vizinhos por terra e os mais próximos por mar.
 
-O gerador (`src/map/generate.ts`) monta um mapa para qualquer recorte e tamanho:
+O gerador (`src/map/generate.ts`) também monta um mapa para qualquer recorte e tamanho:
 1. Ilhas e unidades minúsculas são absorvidas por um vizinho (de preferência do mesmo país).
 2. Dentro de cada país, os estados são agrupados em pedaços de área parecida.
 3. Depois, os países são agrupados entre si, preferindo a mesma sub-região e o mesmo continente, até chegar ao tamanho escolhido. Quem fica inteiro leva o nome do país; um pedaço de país leva o nome do maior estado (o maior pedaço fica com o nome do país).
 4. Os grupos de bônus são o nível mais amplo que dê de 3 a 9 grupos: continentes, sub-regiões, países ou regiões do país.
 5. Litorais próximos viram rotas marítimas (o alcance diminui quando os territórios são pequenos; rotas que cruzariam terra são descartadas), e o grafo é sempre conexo.
-6. Os polos econômicos são os territórios de maior peso econômico de cada grupo.
+6. Os territórios especiais são os de maior peso econômico de cada grupo.
 
 Dados: [Natural Earth](https://www.naturalearthdata.com/) (domínio público).
 

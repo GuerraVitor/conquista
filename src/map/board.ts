@@ -1,0 +1,144 @@
+// O tabuleiro do jogo: um mapa-múndi montado à mão, para ser justo de jogar.
+//
+// Critérios:
+// - 48 territórios, que se dividem igual entre 2, 3, 4, 6 e 8 jogadores;
+// - países muito grandes são divididos e os pequenos são juntados, para nenhum
+//   território valer muito mais que outro por causa do tamanho;
+// - as rotas marítimas são escolhidas: todo continente tem ao menos duas
+//   entradas, e quem tem menos entradas dá um bônus menor;
+// - 12 territórios especiais, metade de ataque e metade de defesa, espalhados na
+//   proporção do tamanho de cada continente.
+import type { SpecialKind } from '../game/types';
+import type { AtlasUnit } from './atlas';
+
+export interface BoardTerritory {
+  name: string;
+  group: string;
+  /** Países (código) ou partes de um país ("BRA:Sul,Sudeste": região, parte ou estado). */
+  from: string[];
+  special?: SpecialKind;
+}
+
+export const BOARD_GROUPS: { id: string; name: string }[] = [
+  { id: 'NA', name: 'América do Norte' },
+  { id: 'SA', name: 'América do Sul' },
+  { id: 'EU', name: 'Europa' },
+  { id: 'AF', name: 'África' },
+  { id: 'AS', name: 'Ásia' },
+  { id: 'OC', name: 'Oceania' },
+];
+
+export const BOARD: BoardTerritory[] = [
+  { name: 'Alasca', group: 'NA', from: ['USA:Alasca'] },
+  { name: 'Terra dos Ursos', group: 'NA', from: ['CAN:Yukon,Territórios do Noroeste,Colúmbia Britânica,Alberta,Saskatchewan'] },
+  { name: 'Xarope de Bordo', group: 'NA', from: ['CAN', 'SPM'] },
+  { name: 'Velho Oeste', group: 'NA', from: ['USA:Oeste,Texas,Oklahoma'], special: 'atk' },
+  { name: 'Grande Nova York', group: 'NA', from: ['USA:Nordeste,Meio-Oeste,Sul'] },
+  { name: 'Mexicão', group: 'NA', from: ['MEX', 'GTM', 'BLZ', 'SLV', 'HND', 'NIC', 'CRI', 'PAN'] },
+  { name: 'Caribe dos Piratas', group: 'NA', from: ['CUB', 'HTI', 'DOM', 'JAM', 'PRI', 'BHS', 'TCA', 'CYM', 'TTO', 'BRB', 'LCA', 'GRD', 'VCT', 'DMA', 'ATG'], special: 'def' },
+  { name: 'Groenlândia', group: 'NA', from: ['GRL'] },
+
+  { name: 'Grã-Colômbia', group: 'SA', from: ['COL', 'VEN', 'ECU', 'GUY', 'SUR', 'FRA:Guiana Francesa'] },
+  { name: 'Império da Lhama', group: 'SA', from: ['PER', 'BOL'] },
+  { name: 'Amazônia', group: 'SA', from: ['BRA:Roraima,Pará,Acre,Amapá,Amazonas,Rondônia'], special: 'def' },
+  { name: 'Nordestão', group: 'SA', from: ['BRA:Nordeste,Tocantins'] },
+  { name: 'Terra do Pão de Queijo', group: 'SA', from: ['BRA:Centro-Oeste,Sudeste,Sul'] },
+  { name: 'Churrasco com Tango', group: 'SA', from: ['ARG', 'URY', 'PRY', 'CHL'], special: 'atk' },
+
+  { name: 'Ilhas do Chá', group: 'EU', from: ['GBR', 'IRL', 'ISL', 'IMN'], special: 'def' },
+  { name: 'Espanhugal', group: 'EU', from: ['ESP', 'PRT', 'AND'] },
+  { name: 'Croissant com Waffle', group: 'EU', from: ['FRA', 'BEL', 'NLD', 'LUX', 'CHE', 'LIE', 'MCO'] },
+  { name: 'Salsicha com Pierogi', group: 'EU', from: ['DEU', 'POL', 'CZE', 'AUT', 'SVK', 'RUS:Kaliningrado'] },
+  { name: 'Vikinglândia', group: 'EU', from: ['NOR', 'SWE', 'FIN', 'DNK', 'ALD'] },
+  { name: 'Pizza Grega', group: 'EU', from: ['ITA', 'GRC', 'ALB', 'MKD', 'KOS', 'SRB', 'MNE', 'BIH', 'HRV', 'SVN', 'HUN', 'MLT', 'SMR', 'VAT'] },
+  { name: 'Terra do Borsch', group: 'EU', from: ['UKR', 'BLR', 'MDA', 'ROU', 'BGR', 'LTU', 'LVA', 'EST', 'RUS:República Autónoma da Crimeia,Sebastopol'] },
+  { name: 'Terra do Strogonoff', group: 'EU', from: ['RUS:Noroeste,Centro,Volga'], special: 'atk' },
+
+  { name: 'Marrogélia', group: 'AF', from: ['MAR', 'DZA', 'TUN', 'SAH'] },
+  { name: 'Faraolândia', group: 'AF', from: ['EGY', 'LBY', 'SDN'], special: 'def' },
+  { name: 'Saara com Praia', group: 'AF', from: ['MRT', 'MLI', 'NER', 'TCD'] },
+  { name: 'Costa do Marfinzão', group: 'AF', from: ['CIV', 'SEN', 'GMB', 'GNB', 'GIN', 'SLE', 'LBR', 'BFA', 'GHA', 'TGO', 'BEN', 'NGA', 'CPV'] },
+  { name: 'Safarilândia', group: 'AF', from: ['ETH', 'SDS', 'ERI', 'DJI', 'SOL', 'SOM', 'KEN', 'UGA', 'RWA', 'BDI'] },
+  { name: 'Congão', group: 'AF', from: ['COD', 'COG', 'GAB', 'GNQ', 'CMR', 'CAF', 'STP'] },
+  { name: 'Tanzambique', group: 'AF', from: ['TZA', 'MOZ', 'ZMB', 'MWI', 'ZWE'] },
+  { name: 'Grande África do Sul', group: 'AF', from: ['ZAF', 'NAM', 'BWA', 'LSO', 'SWZ', 'AGO'], special: 'atk' },
+  { name: 'Madagascar', group: 'AF', from: ['MDG', 'COM'] },
+
+  { name: 'Kebablândia', group: 'AS', from: ['TUR', 'SYR', 'LBN', 'ISR', 'PSX', 'JOR', 'IRQ', 'GEO', 'ARM', 'AZE', 'CYP', 'CYN', 'SAU', 'YEM', 'OMN', 'ARE', 'QAT', 'BHR', 'KWT'] },
+  { name: 'Tapete Persa', group: 'AS', from: ['IRN', 'AFG', 'PAK'] },
+  { name: 'Todos os Istões', group: 'AS', from: ['KAZ', 'UZB', 'TKM', 'KGZ', 'TJK'], special: 'atk' },
+  { name: 'Índia com Everest', group: 'AS', from: ['IND', 'NPL', 'BTN', 'BGD', 'LKA', 'KAS'], special: 'def' },
+  { name: 'Sibéria Gelada', group: 'AS', from: ['RUS:Urais,Sibéria'] },
+  { name: 'Sibéria Mais Gelada', group: 'AS', from: ['RUS:Extremo Oriente'] },
+  { name: 'Mongólia', group: 'AS', from: ['MNG'] },
+  { name: 'China do Panda', group: 'AS', from: ['CHN:Noroeste,Sudoeste'] },
+  { name: 'China do Dragão', group: 'AS', from: ['CHN', 'HKG', 'MAC'] },
+  { name: 'Terra do Kimchi', group: 'AS', from: ['KOR', 'PRK', 'TWN'] },
+  { name: 'Japão do Sushi', group: 'AS', from: ['JPN'], special: 'atk' },
+  { name: 'Terra do Pad Thai', group: 'AS', from: ['THA', 'MMR', 'LAO', 'KHM', 'VNM', 'MYS', 'SGP', 'BRN'] },
+
+  { name: 'Indofilipinas', group: 'OC', from: ['IDN', 'PHL', 'TLS'] },
+  { name: 'Papua e Mil Ilhotas', group: 'OC', from: ['PNG', 'SLB', 'VUT', 'NCL', 'FJI'] },
+  { name: 'Terra do Canguru', group: 'OC', from: ['AUS:Austrália Ocidental,Território do Norte,Austrália Meridional'], special: 'def' },
+  { name: 'Terra do Coala', group: 'OC', from: ['AUS'] },
+  { name: 'Nova Zelândia', group: 'OC', from: ['NZL'] },
+];
+
+/** Rotas marítimas (Espanha e Marrocos já se encostam, por Ceuta e Melilha). `wrap`: passa pela borda do mapa (Pacífico). */
+export const BOARD_ROUTES: { a: string; b: string; wrap?: true }[] = [
+  { a: 'Alasca', b: 'Sibéria Mais Gelada', wrap: true },
+  { a: 'Nordestão', b: 'Costa do Marfinzão' },
+  { a: 'Groenlândia', b: 'Xarope de Bordo' },
+  { a: 'Groenlândia', b: 'Ilhas do Chá' },
+  { a: 'Caribe dos Piratas', b: 'Grande Nova York' },
+  { a: 'Caribe dos Piratas', b: 'Mexicão' },
+  { a: 'Caribe dos Piratas', b: 'Grã-Colômbia' },
+  { a: 'Ilhas do Chá', b: 'Croissant com Waffle' },
+  { a: 'Ilhas do Chá', b: 'Vikinglândia' },
+  { a: 'Pizza Grega', b: 'Faraolândia' },
+  { a: 'Safarilândia', b: 'Kebablândia' },
+  { a: 'Madagascar', b: 'Tanzambique' },
+  { a: 'Madagascar', b: 'Grande África do Sul' },
+  { a: 'Madagascar', b: 'Índia com Everest' },
+  { a: 'Madagascar', b: 'Terra do Canguru' },
+  { a: 'Japão do Sushi', b: 'Terra do Kimchi' },
+  { a: 'Japão do Sushi', b: 'Sibéria Mais Gelada' },
+  { a: 'Japão do Sushi', b: 'Indofilipinas' },
+  { a: 'Indofilipinas', b: 'Terra do Canguru' },
+  { a: 'Papua e Mil Ilhotas', b: 'Terra do Coala' },
+  { a: 'Papua e Mil Ilhotas', b: 'Nova Zelândia' },
+  { a: 'Terra do Coala', b: 'Nova Zelândia' },
+];
+
+/**
+ * Oceanos menores: quanto cada parte do mundo anda (em pixels do atlas) para
+ * ficar mais perto do resto e as peças poderem ser maiores na tela. Só a
+ * posição muda; formas e áreas continuam as reais. Mudou aqui, refaça o encaixe
+ * (`npm run maps:pieces -- --board`).
+ */
+export function boardShift(name: string): [number, number] {
+  const own: Record<string, [number, number]> = {
+    'Groenlândia': [170, -40],
+    'Japão do Sushi': [60, 0],
+    'Terra do Canguru': [-330, -90],
+    'Terra do Coala': [-330, -90],
+    'Nova Zelândia': [-170, -290],
+  };
+  if (own[name]) return own[name];
+  const group = BOARD.find((b) => b.name === name)?.group;
+  return group === 'NA' || group === 'SA' ? [330, -140] : [0, 0];
+}
+
+/** Território do tabuleiro de uma unidade do atlas, ou -1 se ela não entra (ilhas de ultramar). */
+export function boardTerritoryOf(u: AtlasUnit): number {
+  // Primeiro o estado ou a região, depois a parte do país, e por fim o país
+  // inteiro: o que sobra dele vai para quem cita só o código.
+  const cited = (match: (x: string) => boolean) => BOARD.findIndex((t) => t.from.some((f) => {
+    const [a3, list] = f.split(':');
+    return list !== undefined && a3 === u.a3 && list.split(',').some(match);
+  }));
+  let part = cited((x) => x === u.name || (!u.detached && x === u.region));
+  if (part < 0) part = cited((x) => x === u.part);
+  if (part >= 0) return part;
+  return u.detached ? -1 : BOARD.findIndex((t) => t.from.includes(u.a3));
+}

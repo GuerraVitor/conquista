@@ -1,4 +1,4 @@
-// Projeção compartilhada entre o raster de relevo e os territórios.
+// Projeção dos territórios (Equal Earth, que preserva as áreas).
 // Equal Earth = área igual: os continentes aparecem com o tamanho real relativo.
 import { geoEqualEarth, geoPath } from 'd3-geo';
 

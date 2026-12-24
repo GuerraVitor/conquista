@@ -5,14 +5,18 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:celular": "vite --host",
+    "dev:usb": "node scripts/dev-usb.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "maps:fetch": "node scripts/fetch-data.mjs",
     "maps:build": "node --max-old-space-size=8192 scripts/build-atlas.mjs",
-    "maps:style": "node --max-old-space-size=12000 scripts/build-style.mjs"
+    "maps:pieces": "node scripts/build-pieces.mjs",
+    "maps:justica": "node scripts/simulate.mjs"
   },
   "dependencies": {
+    "@fontsource/barlow-semi-condensed": "^5.3.1",
     "d3-geo": "^3.1.2",
     "pixi.js": "^8.23.0",
     "topojson-client": "^3.1.0"
@@ -23,9 +27,6 @@
     "@types/node": "^26.6.12",
     "@types/topojson-client": "^3.1.5",
     "d3-geo-projection": "^4.0.1",
-    "geotiff": "^3.0.5",
-    "pngjs": "^7.0.0",
-    "sharp": "^0.35.6",
     "topojson-server": "^3.0.1",
     "topojson-simplify": "^3.0.3",
     "typescript": "^7.1.2",

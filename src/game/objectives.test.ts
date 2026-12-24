@@ -14,7 +14,7 @@ const setups = (n: number, kind: 'human' | 'bot' = 'bot'): PlayerSetup[] =>
 const line: GameMap = {
   territoryCount: 6,
   adjacency: [[1], [0, 2], [1, 3], [2, 4], [3, 5], [4]],
-  income: [0, 0, 0, 0, 0, 0],
+  special: [null, null, null, null, null, null],
   groups: [
     { id: 'A', name: 'A', territories: [0, 1], bonus: 1 },
     { id: 'B', name: 'B', territories: [2, 3], bonus: 1 },

@@ -1,6 +1,6 @@
 // Bot heurístico. É determinístico (não sorteia nada): dado o mesmo estado,
 // escolhe sempre a mesma ação. O azar fica só nos dados do motor.
-import { attackTargets, dieSides, fortifyTargets, movableFrom, territoriesOf, upgradeBlocker } from './engine';
+import { attackTargets, dieSides, fortifyTargets, movableFrom, territoriesOf, boostBlocker } from './engine';
 import type { Action, GameMap, GameState } from './types';
 
 interface Ctx {
@@ -19,13 +19,7 @@ export function botAction(s: GameState, map: GameMap): Action {
 
   switch (s.phase) {
     case 'reinforce': {
-      const target = bestPlacement(ctx);
-      // Loja: primeiro dado de ataque no ponto de concentração; depois defesa
-      // no território valioso mais ameaçado.
-      if (upgradeBlocker(s, target, 'atk') === null) return { type: 'upgrade', territory: target, kind: 'atk' };
-      const guard = mostThreatened(ctx);
-      if (guard !== null && upgradeBlocker(s, guard, 'def') === null) return { type: 'upgrade', territory: guard, kind: 'def' };
-      return { type: 'place', territory: target, count: s.reinforcements };
+      return { type: 'place', territory: bestPlacement(ctx), count: s.reinforcements };
     }
     case 'attack':
       return bestAttack(ctx);
@@ -33,6 +27,8 @@ export function botAction(s: GameState, map: GameMap): Action {
       return occupyChoice(ctx);
     case 'fortify':
       return bestFortify(ctx);
+    case 'boost':
+      return bestBoost(ctx);
     default:
       throw new Error(`bot não sabe jogar na fase ${s.phase}`);
   }
@@ -70,7 +66,7 @@ function attackScore(ctx: Ctx, s: GameState, from: number, to: number): number |
   if (atk < def + 1) return null;
   const obj = s.players[me].objective;
   const g = map.groups[gIdx[to]];
-  let score = (atk - def) * 0.5 + (interest.get(g?.id ?? '') ?? 0) * 3 + map.income[to] * 1.5;
+  let score = (atk - def) * 0.5 + (interest.get(g?.id ?? '') ?? 0) * 3 + (map.special[to] ? 2.5 : 0);
   if (obj?.type === 'eliminate' && s.owner[to] === obj.target) score += 6;
   if (g) {
     // Completa um grupo.
@@ -102,18 +98,26 @@ function bestPlacement(ctx: Ctx): number {
   return best.t;
 }
 
-/** Território valioso (especial ou de grupo dominado) com maior pressão inimiga. */
-function mostThreatened(ctx: Ctx): number | null {
+/** Pressão inimiga em volta de um território. */
+const pressure = ({ s, map, me }: Ctx, t: number) => map.adjacency[t].filter((n) => s.owner[n] !== me).reduce((a, n) => a + s.armies[n], 0);
+
+/** Ataque onde há mais tropas na frente; defesa no território valioso mais ameaçado. */
+function bestBoost(ctx: Ctx): Action {
   const { s, map, me, mine, gIdx } = ctx;
-  let best: { t: number; threat: number } | null = null;
-  for (const t of mine) {
-    const g = map.groups[gIdx[t]];
-    const valuable = map.income[t] > 0 || (g !== undefined && g.territories.every((x) => s.owner[x] === me));
-    if (!valuable) continue;
-    const threat = map.adjacency[t].filter((n) => s.owner[n] !== me).reduce((a, n) => a + s.armies[n], 0);
-    if (threat > 0 && (!best || threat > best.threat)) best = { t, threat };
-  }
-  return best?.t ?? null;
+  const pick = (kind: 'atk' | 'def', score: (t: number) => number): Action | null => {
+    const open = mine.filter((t) => boostBlocker(s, t, kind) === null);
+    if (!open.length) return null;
+    const t = open.reduce((a, b) => (score(b) > score(a) ? b : a));
+    return { type: 'boost', territory: t, kind };
+  };
+  const front = (t: number) => (pressure(ctx, t) > 0 ? 0 : -1000);
+  return pick('atk', (t) => front(t) + s.armies[t])
+    ?? pick('def', (t) => {
+      const g = map.groups[gIdx[t]];
+      const valuable = (map.special[t] ? 1 : 0) + (g?.territories.every((x) => s.owner[x] === me) ? 2 : 0);
+      return front(t) + pressure(ctx, t) * (1 + valuable) - s.defLevel[t] * 3;
+    })
+    ?? { type: 'endTurn' };
 }
 
 // ---- Fases ------------------------------------------------------------------

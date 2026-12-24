@@ -6,27 +6,31 @@ export const RULES = {
   maxAttackDice: 3,
   maxDefenseDice: 2,
   minReinforcement: 3,
-  /** Faces do dado por nível de upgrade. */
+  /** Faces do dado por nível de reforço. */
   dieSides: [6, 8, 10, 12],
-  /** Custo em moedas para subir ao nível 1 (d8), 2 (d10) e 3 (d12). */
-  upgradeCost: [4, 6, 9],
-  /** Máximo de territórios com algum upgrade que um jogador pode ter comprado. */
-  maxUpgradedTerritories: 3,
+  /** Tropas em cada território no começo da partida. */
+  startArmies: 3,
+  /**
+   * Reforço da primeira rodada, em fração do normal: do primeiro ao último a
+   * jogar. Compensa a vantagem de quem começa (medida com `npm run maps:justica`).
+   */
+  firstRound: [0.25, 1],
   minPlayers: 1,
   maxPlayers: 10,
 } as const;
 
+/** Cores vivas, distintas entre si e do mar escuro. */
 export const PLAYER_COLORS = [
-  0xe53935, // vermelho
-  0x1e88e5, // azul
-  0x43a047, // verde
-  0xfdd835, // amarelo
-  0x8e24aa, // roxo
-  0xfb8c00, // laranja
-  0x00acc1, // ciano
-  0xd81b60, // rosa
-  0x6d4c41, // marrom
-  0xeceff1, // branco
+  0xff5a5f, // vermelho
+  0x3d9bff, // azul
+  0x2fbf71, // verde
+  0xf2a71b, // amarelo
+  0xa66bff, // roxo
+  0xff8a3d, // laranja
+  0x1fc4c4, // ciano
+  0xff7fc0, // rosa
+  0xb07a4f, // marrom
+  0xc9d6e2, // branco
 ];
 
 export const PLAYER_COLOR_NAMES = ['Vermelho', 'Azul', 'Verde', 'Amarelo', 'Roxo', 'Laranja', 'Ciano', 'Rosa', 'Marrom', 'Branco'];
@@ -52,7 +56,7 @@ export function toGameMap(map: MapData): GameMap {
   return {
     territoryCount: map.territories.length,
     adjacency,
-    income: map.territories.map((t) => t.income ?? 0),
+    special: map.territories.map((t) => t.special),
     groupNoun: map.groupNoun ?? 'continente',
     groups: map.groups.map((g) => ({ id: g.id, name: g.name, territories: g.territories, bonus: groupBonus(g.territories, adjacency) })),
   };

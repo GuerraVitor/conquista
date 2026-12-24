@@ -1,103 +1,92 @@
-import { Application, CanvasTextMetrics, Container, Graphics, Sprite, Text, TextStyle, Texture, type FederatedPointerEvent } from 'pixi.js';
-import { LANDMARK_SVG, TERRAIN_SVG, type SymbolData, type TerrainIcon } from './symbols';
-import type { Link, MapData, Territory } from './types';
+// Desenho do mapa (PixiJS): peças na cor do dono, com o número de tropas e o
+// símbolo do jogador no meio, sobre uma placa por continente. Se o recorte não
+// tiver peças (map.pieces), as formas reais são desenhadas do mesmo jeito.
+//
+// Toque e mouse são tratados direto no canvas (um dedo arrasta, dois dão zoom),
+// e o desenho só acontece quando algo muda, para poupar a bateria do celular.
+import { textOn } from '../ui/dom';
+import { Application, CanvasTextMetrics, Container, Graphics, Text, TextStyle } from 'pixi.js';
+import { SYMBOL_DROP, SYMBOLS } from '../ui/symbols';
+import { Globe, GLOBE_SEA, mix } from './Globe';
+import { pointInRing, ringArea, roundedCorners } from './pieces';
+import type { SpecialKind } from '../game/types';
+import type { Link, MapData, Poly, Territory } from './types';
 
-const FILL_ALPHA = 0.46;
-const FILL_ALPHA_HOVER = 0.7;
-const NEUTRAL = 0xbbbbbb;
-/** Limites de zoom, relativos ao enquadramento inicial do mapa. */
-const MIN_ZOOM = 0.5;
-const MAX_ZOOM = 24;
-/** Espaçamento desejado (px de tela) entre símbolos de terreno. */
-const SYMBOL_SPACING_PX = 22;
+const SEA = 0x12283f;
+const PLATE = 0x24486a;
+const NIGHT = 0x0b1a2b;
+const ROUTE = 0x9fc1dd;
+const GOLD = 0xffc93c;
+const GOLD_INK = 0x4a3300;
+/** Cor do contorno de cada continente quando os bônus estão ligados. */
+const GROUP_COLORS = [0xf5c518, 0x43b047, 0x3f78e0, 0xf07832, 0x9a55e0, 0x12b5a6, 0xe0559a, 0x8c9aa8];
+/** Cor do continente no modo de bônus, a mesma no mapa e na legenda. */
+export const groupColor = (map: MapData, id: string) => GROUP_COLORS[Math.max(0, map.groups.findIndex((g) => g.id === id)) % GROUP_COLORS.length];
+/** Espada e escudo num quadrado de -1 a 1. */
+const GLYPHS: Record<SpecialKind, number[][]> = {
+  // Na diagonal: em pé, pequena, a espada pareceria um ponto de exclamação.
+  atk: [[0, -1.2, 0.22, -0.9, 0.22, 0.24, -0.22, 0.24, -0.22, -0.9], [-0.66, 0.22, 0.66, 0.22, 0.66, 0.52, -0.66, 0.52], [-0.17, 0.5, 0.17, 0.5, 0.17, 1.1, -0.17, 1.1]]
+    .map((p) => p.map((_, i) => (i % 2 ? p[i - 1] + p[i] : p[i] - p[i + 1]) * Math.SQRT1_2)),
+  def: [[0, -0.95, 0.8, -0.66, 0.8, 0.1, 0.5, 0.62, 0, 1, -0.5, 0.62, -0.8, 0.1, -0.8, -0.66]],
+};
+const glyph = (g: Graphics, kind: SpecialKind, x: number, y: number, size: number, color: number) => {
+  for (const p of GLYPHS[kind]) g.poly(p.map((v, i) => v * size + (i % 2 ? y : x))).fill(color);
+};
+const NEUTRAL = 0x5d7a94;
+/** Opacidade dos territórios fora da jogada quando há um selecionado. */
+const FADED = 0.42;
+const FONT = '"Barlow Semi Condensed", system-ui, sans-serif';
+
+/** Limites de zoom, relativos ao mapa inteiro na tela. */
+const MIN_ZOOM = 0.9;
+/** Zoom máximo, em relação ao enquadramento inicial (100%). */
+const MAX_ZOOM = 8;
+/** Menor globo, em relação ao maior. */
+const MIN_GLOBE = 0.5;
+/** Quanto cada "dente" da roda do mouse (100 px) muda o zoom: cerca de 6%. */
+const WHEEL_STEP = 0.0006;
 /** Um nome só aparece se o território tiver ao menos isto de "lado" na tela (px). */
-const NAME_MIN_SIDE_PX = 30;
-const BADGE_R = 11;
-
-function ringArea(r: number[]): number {
-  let s = 0;
-  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) s += (r[j] + r[i]) * (r[j + 1] - r[i + 1]);
-  return Math.abs(s / 2);
-}
-
-function pointInRing(x: number, y: number, r: number[]): boolean {
-  let inside = false;
-  for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) {
-    const xi = r[i], yi = r[i + 1], xj = r[j], yj = r[j + 1];
-    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
-  }
-  return inside;
-}
+const NAME_MIN_SIDE_PX = 56;
+/** Raio do marcador nas suas próprias unidades; na tela, varia entre os limites abaixo. */
+const R0 = 16;
+/** No computador, que se lê de mais longe, os textos do mapa são maiores. */
+const TEXT = matchMedia('(hover: hover) and (pointer: fine)').matches && screen.width >= 900 ? 1.3 : 1;
+const MIN_BADGE_PX = 7.5 * TEXT;
+const MAX_BADGE_PX = 25 * TEXT;
+/** Distância (px) em que um toque perto do marcador conta como toque no território. */
+const TOUCH_SLOP = 24;
+const MOUSE_SLOP = 12;
+const LONG_PRESS_MS = 380;
 
 export interface ClickInfo {
   shift: boolean;
 }
 
 export interface MapViewEvents {
-  onTerritoryClick?: (id: number, info: ClickInfo) => void;
+  onTerritoryClick?: (id: number, info: ClickInfo, x: number, y: number) => void;
   onBackgroundClick?: () => void;
-  onHover?: (id: number | null) => void;
+  /** Mouse sobre um território (posição em px da janela). */
+  onHover?: (id: number | null, x: number, y: number) => void;
+  /** Toque longo: equivalente ao "passar o mouse" no celular. */
+  onLongPress?: (id: number, x: number, y: number) => void;
+  /** O dedo do toque longo saiu da tela. */
+  onLongPressEnd?: () => void;
 }
 
 export interface Highlight {
   selected: number | null;
   targets: number[];
-  targetColor: number;
+  /** Alvo já escolhido: ganha uma seta a partir do selecionado. */
+  target?: number | null;
 }
 
 export interface MapOptions {
   /** Falso: só pré-visualização (sem cliques nem marcadores). */
   interactive?: boolean;
-  /** Espaço (px) ocupado por painéis à esquerda/direita, para enquadrar o mapa no meio. */
-  insetLeft?: number;
-  insetRight?: number;
 }
 
-interface BaseManifest {
-  width: number;
-  height: number;
-  world: string;
-  tiles: { file: string; x: number; y: number; w: number; h: number }[];
-}
-
-function loadImage(url: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error(`falha ao carregar ${url.slice(0, 80)}`));
-    img.src = url;
-  });
-}
-
-/** Textura a partir de um SVG, rasterizado com `px` de largura. */
-async function svgTexture(svg: string, px: number): Promise<Texture> {
-  const vb = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg)!;
-  const h = Math.round((px * Number(vb[2])) / Number(vb[1]));
-  const sized = svg.replace('<svg ', `<svg width="${px}" height="${h}" `);
-  const img = await loadImage(`data:image/svg+xml;charset=utf-8,${encodeURIComponent(sized)}`);
-  return Texture.from(img);
-}
-
-interface Badge {
-  root: Container;
-  circle: Graphics;
-  count: Text;
-  /** Moeda com a renda, só em territórios especiais. */
-  coin: Container | null;
-  /** Indicador de dados melhorados (ex.: "A8 D10"). */
-  dice: Text;
-}
-
-interface Box { x0: number; y0: number; x1: number; y1: number }
-const hit = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
-const box = (cx: number, cy: number, w: number, h: number): Box => ({ x0: cx - w / 2, y0: cy - h / 2, x1: cx + w / 2, y1: cy + h / 2 });
-
-/** Cores dos grupos na camada de bônus. */
-const GROUP_COLORS = [0xffb300, 0x00e5ff, 0xff4081, 0x76ff03, 0xd500f9, 0xff6d00, 0x2979ff, 0xffffff, 0xffee58];
-
-const NAME_STYLES = [11, 9.5].map((fontSize) => new TextStyle({
-  fontFamily: 'system-ui, sans-serif', fontSize, fontWeight: '700', fill: 0xffffff, stroke: { color: 0x000000, width: 3 }, align: 'center', lineHeight: fontSize * 1.15,
-}));
+/** Espaço (px) ocupado pela interface em cada borda. */
+export interface Insets { top: number; right: number; bottom: number; left: number }
 
 export interface GroupBonus {
   id: string;
@@ -105,674 +94,1085 @@ export interface GroupBonus {
   bonus: number;
 }
 
+interface Badge {
+  root: Container;
+  symbol: Graphics;
+  count: Text;
+  /** Medalha de espada ou escudo, só em territórios especiais. */
+  medal: Container | null;
+  /** Placa com os dados reforçados (espada d8, escudo d10). */
+  dice: Container;
+  diceKey: string;
+  /** Votos recebidos na votação. */
+  votes: Text;
+  color: number;
+  /** Número do símbolo do dono. */
+  shape: number;
+  /** Raio no mapa, antes dos limites de tamanho na tela. */
+  size: number;
+  /** Raio atual na tela (px). */
+  px: number;
+  /** Aumento momentâneo da animação de pulso. */
+  pop: number;
+}
+
+interface Camera { x: number; y: number; s: number }
+interface Box { x0: number; y0: number; x1: number; y1: number }
+const hit = (a: Box, b: Box) => a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1;
+const box = (cx: number, cy: number, w: number, h: number): Box => ({ x0: cx - w / 2, y0: cy - h / 2, x1: cx + w / 2, y1: cy + h / 2 });
+
+const NAME_STYLES = [13, 11].map((size) => Math.round(size * TEXT)).map((fontSize) => new TextStyle({
+  fontFamily: FONT, fontSize, fontWeight: '600', fill: 0xffffff, stroke: { color: NIGHT, width: 3, join: 'round' }, align: 'center', lineHeight: fontSize * 1.05,
+}));
+
+function ringBox(r: number[]): Box {
+  const b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+  for (let i = 0; i < r.length; i += 2) {
+    b.x0 = Math.min(b.x0, r[i]); b.x1 = Math.max(b.x1, r[i]);
+    b.y0 = Math.min(b.y0, r[i + 1]); b.y1 = Math.max(b.y1, r[i + 1]);
+  }
+  return b;
+}
+
+/** Tom mais escuro da cor do dono: lateral da peça e símbolo sob o número. */
+function darker(color: number, k = 0.66): number {
+  const c = (shift: number) => Math.round(((color >> shift) & 255) * k);
+  return (c(16) << 16) | (c(8) << 8) | c(0);
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
+
 export class MapView {
   private app = new Application();
   private world = new Container();
-  /** Fundo ilustrado: visão geral + blocos em resolução cheia (recortes). */
-  private base = new Container();
-  private baseSprite = new Sprite();
-  private tiles = new Map<string, Sprite>();
-  private loadingTiles = new Set<string>();
-  private manifest!: BaseManifest;
-  private baseDir = '';
-  /** Símbolos de terreno (montanhas, árvores, dunas), um contêiner por nível de zoom. */
-  private terrain = new Container();
-  private symbolData: SymbolData | null = null;
-  private symbolLevels: (Container | null)[] = [];
-  private terrainTex = {} as Record<TerrainIcon, Texture>;
-  private landmarkTex = new Map<string, Texture>();
-  /** Camada escura sobre o que fica fora do recorte. */
-  private dim = new Graphics();
-  private dimMask = new Graphics();
-  /** Tudo o que depende do mapa atual (recriado a cada setMap). */
-  private content = new Container();
-  private fills = new Map<number, Graphics>();
-  private badges = new Map<number, Badge>();
-  private names = new Map<number, Text>();
+  /** Topo de cada peça e a lateral escura por baixo, que dá o relevo. */
+  private fills: Graphics[] = [];
+  private lips: Graphics[] = [];
+  private badges: Badge[] = [];
+  private names: Text[] = [];
+  private shapes: { territory: number; poly: Poly; box: Box }[] = [];
+  /** Medida base do desenho em pixels do mapa: vãos, cantos e contornos saem dela. */
+  private unit = 1;
   private highlightG = new Graphics();
+  private arrowG = new Graphics();
   private badgeLayer = new Container();
   private nameLayer = new Container();
-  private landmarkLayer = new Container();
-  private landmarks: { root: Container; icon: Sprite; caption: Text; x: number; y: number }[] = [];
-  private overlay = new Container();
   private overlayLabelLayer = new Container();
-  private overlayLabels: { root: Container; w: number; h: number; x: number; y: number }[] = [];
+  /** Contornos ligados com os bônus: um por continente e um por território especial. */
+  private halo = new Graphics();
+  private mineG = new Graphics();
+  private mine = -1;
+  private overlayLabels: { id: string; root: Container; w: number; h: number; x: number; y: number }[] = [];
   private overlayOn = false;
+  /** Continente destacado pela legenda de bônus. */
+  private focus: Set<number> | null = null;
+  private focusId: string | null = null;
   private map: MapData | null = null;
-  private dragged = false;
-  /** Pixels do mapa por pixel de tela no enquadramento inicial (base das espessuras). */
-  private unit = 1;
   private fitScale = 1;
   private interactive = true;
-  private insetLeft = 0;
-  private insetRight = 0;
+  private insets: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
   private sides: number[] = [];
-  private layoutQueued = false;
+  private highlight: Highlight = { selected: null, targets: [] };
+  private arrow: { from: number; to: number; until: number } | null = null;
+  /** Câmera antes e depois do último `reveal`, para voltar ao fechar o painel. */
+  private beforeReveal: { from: Camera; to: Camera } | null = null;
+  private frame = 0;
+  /** O mapa vira um globo ao afastar bastante, e volta ao aproximar. */
+  private globe = new Globe();
+  private round = false;
+  private morphing = false;
+  /** Zoom no globo, na mesma escala do mapa plano: um continua o outro. */
+  private globeS = 1;
+  /** Zoom para onde a câmera está deslizando. */
+  private goal: { x: number; y: number; s: number } | null = null;
+  private gliding = 0;
+  /** Avisa a cada mudança de zoom: percentual e se está no globo. */
+  onZoom: ((percent: number, globe: boolean) => void) | null = null;
+  private zoomShown = '';
+  /** Guarda o mapa plano enquanto ele é só a textura do globo. */
+  private holder = new Container();
+  private flat: Camera = { x: 0, y: 0, s: 1 };
+  private paintDue = false;
+  private layoutTimer = 0;
 
   constructor(private host: HTMLElement, private events: MapViewEvents = {}) {}
 
-  /** Inicializa o canvas, o fundo e os ícones (uma vez). */
-  async init(baseDir: string, symbolsUrl: string) {
-    this.baseDir = baseDir;
-    const [manifest, symbols] = await Promise.all([
-      fetch(`${baseDir}base.json`).then((r) => r.json() as Promise<BaseManifest>),
-      fetch(symbolsUrl).then((r) => r.json() as Promise<SymbolData>),
-    ]);
-    this.manifest = manifest;
-    this.symbolData = symbols;
-    const [img] = await Promise.all([
-      loadImage(`${baseDir}${manifest.world}`),
-      this.app.init({ resizeTo: this.host, background: 0x0a1626, antialias: true, autoDensity: true, resolution: window.devicePixelRatio }),
-      ...(Object.keys(TERRAIN_SVG) as TerrainIcon[]).map(async (k) => { this.terrainTex[k] = await svgTexture(TERRAIN_SVG[k], 96); }),
-      ...Object.entries(LANDMARK_SVG).map(async ([k, svg]) => { this.landmarkTex.set(k, await svgTexture(svg, 128)); }),
-    ]);
+  async init() {
+    await this.app.init({
+      width: this.host.clientWidth, height: this.host.clientHeight, background: SEA, antialias: true,
+      autoDensity: true, resolution: Math.min(window.devicePixelRatio || 1, 2), autoStart: false,
+    });
+    this.app.ticker.stop();
+    // Os cliques são resolvidos aqui, sem o sistema de eventos do Pixi.
+    this.app.stage.eventMode = 'none';
     this.host.appendChild(this.app.canvas);
+    this.app.canvas.style.touchAction = 'none';
     this.app.stage.addChild(this.world);
-    this.baseSprite.texture = Texture.from(img);
-    this.baseSprite.width = manifest.width;
-    this.baseSprite.height = manifest.height;
-    this.base.addChild(this.baseSprite);
-    this.terrain.eventMode = 'none';
-    this.world.addChild(this.base, this.terrain, this.dimMask, this.dim, this.content);
-    this.dim.setMask({ mask: this.dimMask, inverse: true });
-    this.setupPanZoom();
-    this.app.resize();
-    window.addEventListener('resize', () => this.queueLayout());
+    this.setupPointers();
+    new ResizeObserver(() => {
+      this.app.renderer.resize(this.host.clientWidth, this.host.clientHeight);
+      this.app.render();
+    }).observe(this.host);
   }
 
   /** Troca o mapa exibido. */
   setMap(map: MapData, opts: MapOptions = {}) {
+    this.unroll();
     this.map = map;
     this.interactive = opts.interactive ?? true;
-    this.insetLeft = opts.insetLeft ?? 0;
-    this.insetRight = opts.insetRight ?? 0;
-    for (const c of this.content.removeChildren()) c.destroy({ children: true });
-    for (const c of this.terrain.removeChildren()) c.destroy({ children: true });
-    this.symbolLevels = (this.symbolData?.cells ?? []).map(() => null);
-    this.fills.clear();
-    this.badges.clear();
-    this.names.clear();
-    this.landmarks = [];
+    for (const c of this.world.removeChildren()) c.destroy({ children: true });
+    this.fills = [];
+    this.lips = [];
+    this.badges = [];
+    this.names = [];
+    this.overlayLabels = [];
+    this.highlight = { selected: null, targets: [] };
+    this.arrow = null;
+    this.focus = null;
+    this.focusId = null;
+    this.beforeReveal = null;
     this.highlightG = new Graphics();
+    this.arrowG = new Graphics();
     this.badgeLayer = new Container();
     this.nameLayer = new Container();
-    this.landmarkLayer = new Container();
-    this.overlay = new Container();
     this.overlayLabelLayer = new Container();
-    this.overlayLabels = [];
-
-    const [x0, , x1] = this.bounds();
-    this.fitScale = this.computeFit();
-    this.unit = Math.max(0.35, 1 / this.fitScale) / 2.4;
+    this.overlayLabelLayer.visible = this.overlayOn && this.interactive;
+    this.badgeLayer.visible = this.nameLayer.visible = this.interactive;
+    this.shapes = map.territories.flatMap((t) => t.polys.map((poly) => ({ territory: t.id, poly, box: ringBox(poly.outer) })));
     this.sides = map.territories.map((t) => Math.sqrt(t.polys.reduce((a, p) => a + ringArea(p.outer), 0)));
 
-    // Fora do recorte o mundo fica escurecido (máscara invertida: sem triangular buracos).
-    const wide = (x1 - x0) > map.width * 0.85;
-    this.dim.clear();
-    this.dimMask.clear();
-    this.dim.visible = !wide;
-    if (!wide) {
-      this.dim.rect(0, 0, map.width, map.height).fill({ color: 0x050b15, alpha: 0.55 });
-      for (const t of map.territories) for (const p of t.polys) this.dimMask.poly(p.outer).fill(0xffffff);
-    }
-    void this.loadTiles();
+    this.unit = 0.148 * Math.sqrt(this.sides.reduce((a, x) => a + x * x, 0) / map.territories.length);
 
-    const routes = new Graphics();
-    for (const l of map.links) if (l.type === 'sea') this.drawRoute(routes, l);
-    for (const t of map.territories) this.content.addChild(this.makeTerritory(t));
-
-    const borders = new Graphics();
-    if (map.borders) {
-      for (const line of map.borders) polyline(borders, line);
-    } else {
-      for (const t of map.territories) for (const p of t.polys) { borders.poly(p.outer); for (const hole of p.holes) borders.poly(hole); }
-    }
-    borders.stroke({ width: 1.3 * this.unit, color: 0x1d1408, alpha: 0.85 });
-    this.overlay.visible = this.overlayOn;
-    this.overlay.eventMode = 'none';
-    this.overlayLabelLayer.visible = this.overlayOn;
-    this.overlayLabelLayer.eventMode = 'none';
-    this.badgeLayer.visible = this.interactive;
-    this.nameLayer.visible = this.interactive;
-    for (const l of [this.badgeLayer, this.nameLayer, this.landmarkLayer]) l.eventMode = 'none';
-    this.content.addChild(borders, routes, this.overlay, this.highlightG, this.landmarkLayer, this.badgeLayer, this.nameLayer, this.overlayLabelLayer);
+    this.halo = this.makeHalo();
+    this.mineG = new Graphics();
+    this.halo.visible = this.overlayOn && this.interactive;
+    this.world.addChild(this.makeRoutes(), this.makePlates(), this.halo);
+    for (const t of map.territories) this.makeTerritory(t);
+    // Todas as laterais antes dos topos, para nenhuma cobrir a peça vizinha.
+    this.world.addChild(...this.lips, ...this.fills, this.makeDivides(), this.mineG);
+    this.world.addChild(this.highlightG, this.nameLayer, this.badgeLayer, this.overlayLabelLayer, this.arrowG);
     for (const t of map.territories) this.makeBadge(t);
-    this.makeLandmarks();
+    this.globe.setBounds(this.bounds());
     this.fitToScreen();
   }
 
-  /** Muda o espaço dos painéis laterais (usado ao enquadrar com Home). */
-  setInsets(left: number, right: number) {
-    this.insetLeft = left;
-    this.insetRight = right;
+  // ---- Globo --------------------------------------------------------------------
+
+  /** Zoom abaixo do qual o mapa vira globo. Num celular em pé, antes de o mapa ficar minúsculo. */
+  private globeBelow() {
+    const [, y0, , y1] = this.bounds();
+    return this.fitScale * clamp((this.freeArea().h / (y1 - y0) / this.fitScale) * 0.6, MIN_ZOOM, 1.7);
   }
 
-  private bounds(): [number, number, number, number] {
-    const m = this.map!;
-    return m.bounds ?? [0, 0, m.width, m.height];
+  /** Escala do enquadramento inicial, que é o 100%. */
+  private baseScale() {
+    const [, y0, , y1] = this.bounds();
+    const cover = Math.min((this.freeArea().h * 0.96) / (y1 - y0), this.fitScale * 3.2);
+    return cover < this.fitScale * 1.25 ? this.fitScale : cover;
   }
 
-  private computeFit() {
-    const [x0, y0, x1, y1] = this.bounds();
-    const w = Math.max(200, (this.host.clientWidth || 1600) - this.insetLeft - this.insetRight);
-    const h = Math.max(200, (this.host.clientHeight || 900) - 64);
-    return Math.min(w / (x1 - x0), h / (y1 - y0)) * 0.98;
+  private get level() { return this.round ? this.globeS : this.world.scale.x; }
+
+  private clampZoom(s: number) {
+    return clamp(s, this.globeBelow() * MIN_GLOBE, this.baseScale() * MAX_ZOOM);
   }
 
-  /**
-   * Blocos em resolução cheia: nos recortes ("detail"), os que cruzam o recorte;
-   * nos mapas grandes, só com zoom bem aproximado (os que estão na tela).
-   */
-  private tilesWanted(t: BaseManifest['tiles'][number]): boolean {
-    if (!this.map) return false;
-    let [a0, b0, a1, b1] = this.bounds();
-    if (!this.map.detail) {
-      const s = this.world.scale.x;
-      if (s / this.fitScale < 2.2) return false;
-      a0 = -this.world.x / s; b0 = -this.world.y / s;
-      a1 = a0 + this.host.clientWidth / s; b1 = b0 + this.host.clientHeight / s;
+  /** Vai suavemente até um percentual de zoom (null = globo). */
+  setZoom(percent: number | null) {
+    const f = this.freeArea();
+    this.zoomSoon(f.x + f.w / 2, f.y + f.h / 2, percent === null ? this.globeBelow() * 0.99 : (this.baseScale() * percent) / 100);
+  }
+
+  get zoomPercent() { return Math.round((this.level / this.baseScale()) * 100); }
+
+  private zoomSoon(x: number, y: number, s: number) {
+    if (this.morphing) return;
+    this.goal = { x, y, s: this.clampZoom(s) };
+    if (this.gliding) return;
+    const step = () => {
+      this.gliding = 0;
+      const g = this.goal;
+      if (!g || this.morphing) { this.goal = null; return; }
+      const ratio = g.s / this.level, done = Math.abs(ratio - 1) < 0.003;
+      this.zoomAt(g.x, g.y, done ? ratio : ratio ** 0.22, g.s);
+      if (done || this.morphing) { this.goal = null; this.queueLayout(); } else this.gliding = requestAnimationFrame(step);
+    };
+    this.gliding = requestAnimationFrame(step);
+  }
+
+  private placeGlobe() {
+    const f = this.freeArea();
+    this.globe.cx = f.x + f.w / 2;
+    this.globe.cy = f.y + f.h / 2;
+    this.globe.radius = Math.min(f.w, f.h) * 0.47 * Math.min(1, this.globeS / this.globeBelow());
+  }
+
+  private enterGlobe(level: number) {
+    const f = this.freeArea(), { x, y, s } = this.camera();
+    this.flat = { x, y, s };
+    this.beforeReveal = null;
+    this.globeS = clamp(level, this.globeBelow() * MIN_GLOBE, this.globeBelow() * 0.99);
+    this.round = true;
+    this.globe.lookAt((f.x + f.w / 2 - x) / s, (f.y + f.h / 2 - y) / s);
+    // Um pouco para o norte, onde está a maior parte dos territórios.
+    this.globe.lat = this.globe.lat * 0.5 + 0.22;
+    this.globe.bend = 0;
+    this.holder.addChild(this.world);
+    this.nameLayer.visible = false;
+    this.app.stage.addChild(this.globe.view, this.badgeLayer, this.overlayLabelLayer);
+    this.drawHighlight();
+    this.morph(1);
+  }
+
+  /** Desenrola o globo, com o ponto que estava no meio ainda no meio. */
+  private exitGlobe(level: number) {
+    const f = this.freeArea(), [x, y] = this.globe.center();
+    const s = Math.max(this.globeBelow() * 1.01, this.clampZoom(level));
+    const [x0, y0, x1, y1] = this.bounds(), cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+    this.flat = { x: clamp(cx - x * s, cx - x1 * s, cx - x0 * s), y: clamp(cy - y * s, cy - y1 * s, cy - y0 * s), s };
+    this.morph(0);
+  }
+
+  private morph(to: 0 | 1) {
+    this.morphing = true;
+    this.badgeLayer.visible = this.overlayLabelLayer.visible = false;
+    const quick = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    this.animate(quick ? 1 : 650, (k) => {
+      if (!this.round) return;
+      const e = k * k * (3 - 2 * k);
+      this.globe.bend = to ? e : 1 - e;
+      if (k < 1) return;
+      this.morphing = false;
+      if (to) { this.badgeLayer.visible = true; this.overlayLabelLayer.visible = this.overlayOn; } else { this.unroll(); this.layout(); }
+    });
+  }
+
+  /** Volta ao mapa plano na hora, na câmera `flat`. */
+  private unroll() {
+    this.goal = null;
+    if (!this.round) return;
+    this.round = this.morphing = false;
+    this.globe.view.removeFromParent();
+    this.app.stage.addChild(this.world);
+    this.world.scale.set(this.flat.s);
+    this.world.position.set(this.flat.x, this.flat.y);
+    this.world.addChild(this.nameLayer, this.badgeLayer, this.overlayLabelLayer, this.arrowG);
+    this.nameLayer.visible = this.badgeLayer.visible = this.interactive;
+    this.overlayLabelLayer.visible = this.overlayOn && this.interactive;
+    this.badges.forEach((b, id) => { const [x, y] = this.map!.territories[id].label; b.root.position.set(x, y); b.root.visible = true; });
+    const labelled = this.focusId;
+    for (const l of this.overlayLabels) { l.root.position.set(l.x, l.y); l.root.visible = !labelled || l.id === labelled; }
+  }
+
+  /** Um quadro do globo: textura (se o mapa mudou), malha e marcadores. */
+  private drawGlobe() {
+    this.placeGlobe();
+    if (this.paintDue || this.morphing) this.globe.paint(this.app.renderer, this.holder, this.world, mix(SEA, GLOBE_SEA, this.globe.bend ** 5));
+    this.paintDue = false;
+    this.globe.update(this.flat);
+    if (this.morphing) return;
+    const s = this.globe.scale;
+    this.badges.forEach((b, id) => {
+      const [lx, ly] = this.map!.territories[id].label, [x, y, z] = this.globe.project(lx, ly);
+      b.root.visible = z > 0.12;
+      if (!b.root.visible) return;
+      b.px = clamp(b.size * s * 0.8, MIN_BADGE_PX + 1.5, MAX_BADGE_PX) * (0.6 + 0.4 * z);
+      b.root.position.set(x, y);
+      b.root.scale.set((b.px / R0) * b.pop);
+    });
+    for (const l of this.overlayLabels) {
+      const [x, y, z] = this.globe.project(l.x, l.y);
+      l.root.visible = z > 0.3 && (!this.focusId || l.id === this.focusId);
+      l.root.position.set(x, y - 28);
+      l.root.scale.set(1);
     }
-    return t.x < a1 && t.x + t.w > a0 && t.y < b1 && t.y + t.h > b0;
   }
 
-  private async loadTiles() {
-    for (const t of this.manifest.tiles) {
-      const cur = this.tiles.get(t.file);
-      if (cur) { cur.visible = this.tilesWanted(t); continue; }
-      if (!this.tilesWanted(t) || this.loadingTiles.has(t.file)) continue;
-      this.loadingTiles.add(t.file);
-      try {
-        const img = await loadImage(`${this.baseDir}${t.file}`);
-        if (this.tiles.has(t.file)) continue;
-        const s = new Sprite(Texture.from(img));
-        s.position.set(t.x, t.y);
-        s.width = t.w;
-        s.height = t.h;
-        this.base.addChild(s);
-        this.tiles.set(t.file, s);
-        s.visible = this.tilesWanted(t);
-      } catch {
-        // Sem o bloco, fica a visão geral.
-      } finally {
-        this.loadingTiles.delete(t.file);
-      }
-    }
+  /** Gira o globo até um ponto do mapa ficar no meio. */
+  private spinTo(x: number, y: number) {
+    const g = this.globe, lon = g.lon, lat = g.lat;
+    g.lookAt(x, y);
+    const turn = Math.atan2(Math.sin(g.lon - lon), Math.cos(g.lon - lon)), tilt = g.lat - lat;
+    this.animate(350, (k) => {
+      const e = 1 - (1 - k) ** 3;
+      g.lon = lon + turn * e;
+      g.lat = lat + tilt * e;
+    });
   }
 
-  // ---- Estilo por território -------------------------------------------------
-
-  setOwnerColor(id: number, color: number | null) {
-    this.fills.get(id)!.tint = color ?? NEUTRAL;
-    this.badges.get(id)!.circle.tint = color ?? NEUTRAL;
+  private pan(dx: number, dy: number) {
+    if (this.morphing) return;
+    if (this.round) { this.globe.drag(dx, dy); this.schedule(); return; }
+    this.world.x += dx;
+    this.world.y += dy;
   }
 
-  setArmies(id: number, n: number | null) {
-    const b = this.badges.get(id)!;
-    b.circle.visible = b.count.visible = n !== null;
-    if (n !== null) b.count.text = String(n);
+  private camera(): Camera {
+    return { x: this.world.x, y: this.world.y, s: this.world.scale.x };
   }
 
-  /** Mostra os dados melhorados de um território (6 = sem upgrade). */
+  /** Unidades do mapa em um pixel da tela. */
+  private get px() { return 1 / (this.round ? this.globe.scale : this.world.scale.x); }
+
+  setInsets(insets: Insets) {
+    this.insets = insets;
+    if (this.round) this.schedule();
+  }
+
+  // ---- Estado dos territórios --------------------------------------------------
+
+  setOwner(id: number, color: number, shape: number) {
+    const b = this.badges[id];
+    if (b.color === color && b.shape === shape) return;
+    b.color = color;
+    b.shape = shape;
+    this.paint(id);
+    this.drawSymbol(b);
+    if (this.overlayOn) this.drawMine();
+    this.requestRender();
+  }
+
+  /** De quem são os territórios destacados no modo de bônus. */
+  setMine(player: number) {
+    if (this.mine === player) return;
+    this.mine = player;
+    if (this.overlayOn) { this.badges.forEach((_, id) => this.paint(id)); this.drawMine(); this.requestRender(); }
+  }
+
+  /** Contorno branco nos territórios de quem olha. */
+  private drawMine() {
+    const g = this.mineG.clear();
+    if (!this.overlayOn || !this.interactive) return;
+    let any = false;
+    this.badges.forEach((b, id) => {
+      if (b.shape !== this.mine) return;
+      any = true;
+      for (const p of this.map!.territories[id].polys) this.trace(g, p.outer, 1);
+    });
+    if (any) g.stroke({ width: this.unit * 0.24, color: 0xffffff, join: 'round' });
+  }
+
+  /** Com os bônus ligados, os seus territórios ficam na sua cor e os outros na do continente. */
+  private paint(id: number) {
+    const b = this.badges[id];
+    const color = this.overlayOn && this.interactive && b.shape !== this.mine ? mix(groupColor(this.map!, this.map!.territories[id].group), NIGHT, 0.38) : b.color;
+    this.fills[id].tint = color;
+    this.lips[id].tint = darker(color);
+  }
+
+  /** Cores da pré-visualização, em que os territórios ainda não têm dono. */
+  setPreviewColor(id: number, color: number) {
+    this.fills[id].tint = color;
+    this.lips[id].tint = darker(color);
+    this.requestRender();
+  }
+
+  setArmies(id: number, n: number) {
+    const b = this.badges[id];
+    const text = String(n);
+    if (b.count.text === text) return;
+    b.count.text = text;
+    b.count.style.fontSize = text.length > 2 ? 15 : text.length > 1 ? 20 : 24;
+    this.requestRender();
+  }
+
+  /** Mostra os dados reforçados de um território (6 = dado comum). */
   setDice(id: number, atkSides: number, defSides: number) {
-    const d = this.badges.get(id)!.dice;
-    const parts = [atkSides > 6 ? `A${atkSides}` : '', defSides > 6 ? `D${defSides}` : ''].filter(Boolean);
-    const text = parts.join(' ');
-    if (d.text === text && d.visible === parts.length > 0) return;
-    d.text = text;
-    d.visible = parts.length > 0;
+    const b = this.badges[id];
+    const key = `${atkSides}/${defSides}`;
+    if (b.diceKey === key) return;
+    b.diceKey = key;
+    for (const c of b.dice.removeChildren()) c.destroy();
+    const items = ([['atk', atkSides], ['def', defSides]] as const).filter(([, sides]) => sides > 6);
+    b.dice.visible = items.length > 0;
+    if (items.length) {
+      const plate = new Graphics();
+      const texts = items.map(([, sides]) => this.text(`d${sides}`, 15, '800', GOLD_INK));
+      const width = texts.reduce((a, t) => a + t.width + 17, 7);
+      plate.roundRect(-width / 2, 0, width, 19, 7).fill(GOLD).stroke({ width: 2, color: NIGHT });
+      let x = -width / 2 + 10;
+      texts.forEach((t, i) => {
+        glyph(plate, items[i][0], x, 9.5, 6.5, GOLD_INK);
+        t.anchor.set(0, 0.5);
+        t.position.set(x + 7, 9.5);
+        x += t.width + 17;
+      });
+      b.dice.addChild(plate, ...texts);
+    }
     this.queueLayout();
   }
 
-  // ---- Camada de bônus -----------------------------------------------------
+  /** Votos em cada território durante a votação (vazio = sem votação). */
+  setVotes(votes: Map<number, number>) {
+    this.badges.forEach((b, id) => {
+      const n = votes.get(id) ?? 0;
+      b.votes.parent!.visible = n > 0;
+      if (n) b.votes.text = `+${n}`;
+    });
+    this.requestRender();
+  }
 
-  /** Constrói a camada com o contorno de cada grupo e o valor do bônus. */
-  setGroupBonuses(groups: GroupBonus[]) {
+  // ---- Destaques -----------------------------------------------------------------
+
+  setHighlight(h: Highlight) {
+    this.highlight = h;
+    this.drawHighlight();
+    this.requestRender();
+  }
+
+  private drawHighlight() {
+    const { selected, targets, target } = this.highlight;
+    const lit = new Set(targets);
+    const on = (id: number) => (selected === null ? !this.focus || this.focus.has(id) : id === selected || lit.has(id));
+    this.fills.forEach((f, id) => { f.alpha = this.lips[id].alpha = on(id) ? 1 : FADED; });
+    this.badges.forEach((b, id) => { b.root.alpha = on(id) ? 1 : 0.6; });
+    const g = this.highlightG.clear();
+    if (selected === null) return;
+    const px = this.px;
+    const outline = (id: number, width: number, alpha: number) => {
+      for (const p of this.map!.territories[id].polys) this.trace(g, p.outer, 1);
+      g.stroke({ width: width * px, color: 0xffffff, alpha, join: 'round' });
+    };
+    for (const id of targets) if (id !== target) outline(id, 1.6, 0.75);
+    if (target != null) outline(target, 3, 1);
+    outline(selected, 3, 1);
+    if (target != null) this.drawArrow(g, selected, target);
+  }
+
+  /** Seta entre os marcadores de dois territórios. */
+  private drawArrow(g: Graphics, from: number, to: number) {
+    const px = this.px;
+    const [ax, ay] = this.map!.territories[from].label, [bx, by] = this.map!.territories[to].label;
+    const dx = bx - ax, dy = by - ay;
+    const len = Math.hypot(dx, dy);
+    const pad = (Math.max(this.badges[from].px, this.badges[to].px) * 1.15 + 3) * px;
+    // Marcadores colados: a seta não caberia. Alasca–Sibéria: cruzaria o mapa todo.
+    if (len < pad * 2.3 || Math.abs(dx) > this.map!.width / 2) return;
+    const ux = dx / len, uy = dy / len;
+    const x1 = ax + ux * pad, y1 = ay + uy * pad, x2 = bx - ux * pad, y2 = by - uy * pad;
+    const head = Math.min(12 * px, (len - 2 * pad) * 0.6);
+    const draw = (width: number, color: number, grow: number) => {
+      const hx = x2 - ux * head, hy = y2 - uy * head;
+      g.moveTo(x1, y1).lineTo(hx, hy).stroke({ width, color, cap: 'round' });
+      const w = head * 0.6 + grow;
+      g.poly([x2 + ux * grow * 1.6, y2 + uy * grow * 1.6, hx - ux * grow - uy * w, hy - uy * grow + ux * w, hx - ux * grow + uy * w, hy - uy * grow - ux * w]).fill(color);
+    };
+    draw(9 * px, NIGHT, 2 * px);
+    draw(5 * px, 0xffffff, 0);
+  }
+
+  /** Mostra por um instante de onde veio um ataque. */
+  showAttack(from: number, to: number) {
+    const arrow = { from, to, until: performance.now() + 700 };
+    this.arrow = arrow;
+    this.animate(720, () => {
+      if (this.arrow !== arrow) return;
+      this.arrowG.clear();
+      if (performance.now() >= arrow.until) this.arrow = null;
+      else this.drawArrow(this.arrowG, from, to);
+    });
+  }
+
+  /** Pequeno "pulso" no marcador de um território. */
+  pulse(id: number) {
+    const b = this.badges[id];
+    this.animate(350, (k) => {
+      b.pop = 1 + 0.4 * Math.sin(k * Math.PI);
+      if (!this.round) b.root.scale.set((b.px / R0 / this.world.scale.x) * b.pop);
+    });
+  }
+
+  private animate(ms: number, step: (k: number) => void) {
+    const start = performance.now();
+    const layer = this.badgeLayer;
+    const tick = () => {
+      // O mapa foi trocado no meio da animação.
+      if (this.badgeLayer !== layer) return;
+      const k = Math.min(1, (performance.now() - start) / ms);
+      step(k);
+      this.requestRender();
+      if (k < 1) requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  // ---- Camada de bônus -------------------------------------------------------------
+
+  /** `short`: só o valor, para telas baixas (o nome fica na legenda). */
+  setGroupBonuses(groups: GroupBonus[], short = false) {
     if (!this.map) return;
-    this.overlay.removeChildren();
-    this.overlayLabelLayer.removeChildren();
+    for (const c of this.overlayLabelLayer.removeChildren()) c.destroy({ children: true });
     this.overlayLabels = [];
-    groups.forEach((g, i) => {
-      const color = GROUP_COLORS[i % GROUP_COLORS.length];
-      const data = this.map!.groups.find((x) => x.id === g.id);
-      if (!data) return;
-      const line = new Graphics();
-      for (const l of data.outline) polyline(line, l);
-      line.stroke({ width: 7 * this.unit, color: 0x000000, alpha: 0.55 });
-      for (const l of data.outline) polyline(line, l);
-      line.stroke({ width: 4 * this.unit, color });
-      this.overlay.addChild(line);
-
-      // O rótulo fica acima do ponto central, para não cobrir o número de exércitos.
+    for (const g of groups) {
+      const data = this.map.groups.find((x) => x.id === g.id);
+      if (!data) continue;
       const root = new Container();
       root.position.set(data.label[0], data.label[1]);
-      root.pivot.set(0, 34);
-      const text = new Text({
-        text: `${g.name}  +${g.bonus}`,
-        style: { fontFamily: 'system-ui, sans-serif', fontSize: 17, fontWeight: '900', fill: color, stroke: { color: 0x000000, width: 5 } },
-        resolution: 3,
-      });
+      const color = groupColor(this.map, g.id);
+      const text = this.text(short ? `+${g.bonus}` : `${g.name}  +${g.bonus}`, 16, '800', textOn(color) === '#ffffff' ? 0xffffff : NIGHT);
       text.anchor.set(0.5);
-      const pad = new Graphics().roundRect(-text.width / 2 - 8, -text.height / 2 - 3, text.width + 16, text.height + 6, 8).fill({ color: 0x000000, alpha: 0.55 });
-      root.addChild(pad, text);
+      const w = text.width + 18, h = text.height + 6;
+      root.addChild(new Graphics().roundRect(-w / 2, -h / 2, w, h, h / 2).fill(color).stroke({ width: 2.5, color: NIGHT }), text);
       this.overlayLabelLayer.addChild(root);
-      this.overlayLabels.push({ root, w: text.width + 16, h: text.height + 6, x: data.label[0], y: data.label[1] });
-    });
+      this.overlayLabels.push({ id: g.id, root, w, h, x: data.label[0], y: data.label[1] });
+    }
     this.queueLayout();
   }
 
   setBonusOverlay(on: boolean) {
     this.overlayOn = on;
-    this.overlay.visible = on;
-    this.overlayLabelLayer.visible = on;
-    this.queueLayout();
+    this.overlayLabelLayer.visible = this.halo.visible = on;
+    this.focus = null;
+    this.focusId = null;
+    for (const l of this.overlayLabels) l.root.visible = true;
+    this.badges.forEach((b, id) => { this.paint(id); this.drawSymbol(b); });
+    this.drawMine();
+    this.layout();
   }
 
-  setHighlight(h: Highlight) {
-    const g = this.highlightG;
-    g.clear();
-    for (const id of h.targets) this.outline(id, h.targetColor, 4);
-    if (h.selected !== null) this.outline(h.selected, 0xffffff, 5);
+  /** Destaca um continente (null = todos). A escala não muda: a câmera só desliza se ele estiver fora da tela. */
+  focusGroup(id: string | null) {
+    const ids = this.map?.groups.find((g) => g.id === id)?.territories;
+    this.focus = ids ? new Set(ids) : null;
+    this.focusId = ids ? id : null;
+    for (const l of this.overlayLabels) l.root.visible = !ids || l.id === id;
+    this.drawHighlight();
+    this.requestRender();
+    if (!ids || this.morphing) return;
+    if (this.round) {
+      const at = this.overlayLabels.find((l) => l.id === id);
+      if (at) this.spinTo(at.x, at.y);
+      return;
+    }
+    const boxes = this.shapes.filter((x) => this.focus!.has(x.territory)).map((x) => x.box);
+    const x0 = Math.min(...boxes.map((b) => b.x0)), x1 = Math.max(...boxes.map((b) => b.x1));
+    const f = this.freeArea();
+    const s = this.world.scale.x;
+    if (x0 * s + this.world.x >= f.x && x1 * s + this.world.x <= f.x + f.w) return;
+    this.glide({ x: f.x + f.w / 2 - ((x0 + x1) / 2) * s, y: this.world.y, s });
   }
 
-  private outline(id: number, color: number, width: number) {
-    for (const p of this.map!.territories[id].polys) this.highlightG.poly(p.outer).stroke({ width: width * this.unit, color });
+  // ---- Construção --------------------------------------------------------------------
+
+  private text(text: string, fontSize: number, fontWeight: '600' | '700' | '800', fill: number, halo = false) {
+    return new Text({
+      text,
+      style: { fontFamily: FONT, fontSize, fontWeight, fill, ...(halo ? { stroke: { color: NIGHT, width: 3, join: 'round' as const } } : {}) },
+      resolution: this.textResolution(),
+    });
   }
 
-  /** Pequena animação de "pulso" num território (ex.: após batalha). */
-  pulse(id: number) {
-    const b = this.badges.get(id);
-    if (!b) return;
-    const start = performance.now();
-    const base = 1 / this.world.scale.x;
-    const tick = () => {
-      const k = (performance.now() - start) / 350;
-      if (k >= 1 || b.root.destroyed) { if (!b.root.destroyed) b.root.scale.set(base); this.app.ticker.remove(tick); return; }
-      b.root.scale.set(base * (1 + 0.5 * Math.sin(k * Math.PI)));
-    };
-    this.app.ticker.add(tick);
+  private textResolution() {
+    return clamp((window.devicePixelRatio || 1) * 1.5, 2, 4);
   }
 
-  // ---- Construção ------------------------------------------------------------
+  /** Contorno de um anel: recuado e de cantos macios nas peças, como veio nas formas reais. */
+  private trace(g: Graphics, ring: number[], inset: number, dy = 0) {
+    const u = this.unit;
+    if (!this.map!.pieces) {
+      g.poly(dy ? ring.map((v, i) => (i % 2 ? v + dy * u : v)) : ring);
+      return;
+    }
+    const corners = roundedCorners(ring, inset * 0.075 * u, 0.3 * u, dy * u);
+    corners.forEach(([ax, ay, vx, vy, bx, by], i) => {
+      if (i) g.lineTo(ax, ay);
+      else g.moveTo(ax, ay);
+      g.quadraticCurveTo(vx, vy, bx, by);
+    });
+    g.closePath();
+  }
 
-  private makeTerritory(t: Territory): Graphics {
+  /** Placa sob cada continente: une as peças dele e as separa do mar. */
+  private makePlates(): Graphics {
     const g = new Graphics();
-    for (const p of t.polys) {
-      g.poly(p.outer).fill({ color: 0xffffff });
-      for (const h of p.holes) g.poly(h).cut();
+    for (const t of this.map!.territories) {
+      for (const p of t.polys) {
+        g.poly(p.outer).fill(PLATE).stroke({ width: this.unit * (this.map!.pieces ? 0.62 : 0.25), color: PLATE, join: 'round' });
+      }
     }
-    g.tint = NEUTRAL;
-    g.alpha = FILL_ALPHA;
-    if (this.interactive) {
-      g.eventMode = 'static';
-      g.cursor = 'pointer';
-      g.on('pointerover', () => { g.alpha = FILL_ALPHA_HOVER; this.events.onHover?.(t.id); });
-      g.on('pointerout', () => { g.alpha = FILL_ALPHA; this.events.onHover?.(null); });
-      g.on('pointertap', (e: FederatedPointerEvent) => {
-        if (!this.dragged) this.events.onTerritoryClick?.(t.id, { shift: e.shiftKey });
-      });
+    return g;
+  }
+
+  /** Contorno colorido de cada continente, visível nas bordas das peças. */
+  private makeHalo(): Graphics {
+    const g = new Graphics();
+    this.map!.groups.forEach((group, i) => {
+      const color = GROUP_COLORS[i % GROUP_COLORS.length];
+      for (const t of group.territories) for (const p of this.map!.territories[t].polys) {
+        g.poly(p.outer).fill(color).stroke({ width: this.unit * 0.85, color, join: 'round' });
+      }
+    });
+    return g;
+  }
+
+  /** Rotas marítimas pontilhadas, por baixo das peças. */
+  private makeRoutes(): Graphics {
+    const g = new Graphics(), u = this.unit;
+    for (const l of this.map!.links) if (l.pts) this.route(g, l, u);
+    g.stroke({ width: 0.14 * u, color: ROUTE, cap: 'round' });
+    return g;
+  }
+
+  private route(g: Graphics, l: Link, u: number) {
+    const [[x1, y1], [x2, y2]] = l.pts!;
+    const [bx0, , bx1] = this.bounds(), dash = 0.02 * u, gap = 0.34 * u;
+    if (l.wrap) {
+      const leftFirst = x1 < x2;
+      dashed(g, x1, y1, leftFirst ? bx0 : bx1, (y1 + y2) / 2, dash, gap);
+      dashed(g, x2, y2, leftFirst ? bx1 : bx0, (y1 + y2) / 2, dash, gap);
+    } else {
+      dashed(g, x1, y1, x2, y2, dash, gap);
     }
-    this.fills.set(t.id, g);
+  }
+
+  private makeTerritory(t: Territory) {
+    const shape = (dy: number) => {
+      const g = new Graphics();
+      for (const p of t.polys) {
+        this.trace(g, p.outer, 1, dy);
+        g.fill(0xffffff);
+        for (const h of p.holes) { this.trace(g, h, 1, dy); g.cut(); }
+      }
+      // Formas reais não têm vão entre vizinhos: um traço fino separa um do outro.
+      if (!dy && !this.map!.pieces) { for (const p of t.polys) g.poly(p.outer); g.stroke({ width: this.unit * 0.07, color: NIGHT, alpha: 0.7, join: 'round' }); }
+      return g;
+    };
+    this.lips[t.id] = shape(0.17);
+    this.fills[t.id] = shape(0);
+    this.lips[t.id].tint = darker(NEUTRAL);
+    this.fills[t.id].tint = NEUTRAL;
+  }
+
+  /** Faixa escura onde continentes diferentes se encostam. */
+  private makeDivides(): Graphics {
+    const g = new Graphics();
+    for (const line of this.map!.divides) polyline(g, line);
+    g.stroke({ width: this.unit * 0.24, color: NIGHT, cap: 'round', join: 'round' });
     return g;
   }
 
   private makeBadge(t: Territory) {
     const root = new Container();
     root.position.set(t.label[0], t.label[1]);
-    const circle = new Graphics().circle(0, 0, BADGE_R).fill(0xffffff).stroke({ width: 2, color: 0x000000 });
-    circle.tint = NEUTRAL;
-    const count = new Text({
-      text: '',
-      style: { fontFamily: 'system-ui, sans-serif', fontSize: 12, fontWeight: '800', fill: 0xffffff, stroke: { color: 0x000000, width: 3 } },
-      resolution: 4,
-    });
+    const symbol = new Graphics();
+    const count = this.text('', 24, '800', 0xffffff);
     count.anchor.set(0.5);
-    const dice = new Text({
-      text: '',
-      style: { fontFamily: 'system-ui, sans-serif', fontSize: 10, fontWeight: '900', fill: 0xffe082, stroke: { color: 0x000000, width: 3 } },
-      resolution: 4,
-    });
-    dice.anchor.set(0.5, 0);
-    dice.y = 12;
+    const dice = new Container();
+    dice.y = R0 * 0.95;
     dice.visible = false;
-    root.addChild(circle, count, dice);
+    root.addChild(symbol, count, dice);
 
-    // Território especial: moeda dourada com a renda por turno.
-    let coin: Container | null = null;
-    if (t.income > 0) {
-      coin = new Container();
-      coin.position.set(15, -8);
-      const disc = new Graphics().circle(0, 0, 8).fill(0xffc107).stroke({ width: 1.5, color: 0x5d4000 });
-      const txt = new Text({
-        text: `+${t.income}`,
-        style: { fontFamily: 'system-ui, sans-serif', fontSize: 9, fontWeight: '900', fill: 0x3e2a00 },
-        resolution: 4,
-      });
-      txt.anchor.set(0.5);
-      coin.addChild(disc, txt);
-      root.addChild(coin);
+    let medal: Container | null = null;
+    if (t.special) {
+      medal = new Container();
+      const disc = new Graphics().circle(0, 0, 13).fill(GOLD).stroke({ width: 2, color: NIGHT });
+      glyph(disc, t.special, 0, 0, 8.6, GOLD_INK);
+      medal.addChild(disc);
+      medal.position.set(R0 * 1.25, -R0);
+      root.addChild(medal);
     }
+    const ballot = new Container();
+    const votes = this.text('', 17, '800', NIGHT);
+    votes.anchor.set(0.5);
+    ballot.addChild(new Graphics().circle(0, 0, 14).fill(0xffffff).stroke({ width: 2, color: NIGHT }), votes);
+    ballot.position.set(-R0 * 1.25, -R0);
+    ballot.visible = false;
+    root.addChild(ballot);
     this.badgeLayer.addChild(root);
-    this.badges.set(t.id, { root, circle, count, coin, dice });
+    const room = this.map!.pieces ? this.map!.pieces.radius[t.id] * 0.8 : this.sides[t.id] * 0.24;
+    const badge: Badge = { root, symbol, count, medal, dice, diceKey: '6/6', votes, color: NEUTRAL, shape: 0, size: Math.min(room, this.unit * 1.15), px: R0, pop: 1 };
+    this.badges[t.id] = badge;
+    this.drawSymbol(badge);
 
-    const name = new Text({ text: t.name, style: NAME_STYLES[0], resolution: 4 });
+    const name = new Text({ text: t.name, style: NAME_STYLES[0], resolution: this.textResolution() });
     name.anchor.set(0.5);
     name.visible = false;
     this.nameLayer.addChild(name);
-    this.names.set(t.id, name);
+    this.names[t.id] = name;
   }
 
-  /** Pontos turísticos dentro do recorte. */
-  private makeLandmarks() {
-    const map = this.map!;
-    for (const l of this.symbolData?.landmarks ?? []) {
-      const inside = map.territories.some((t) => t.polys.some((p) => pointInRing(l.x, l.y, p.outer)));
-      const tex = this.landmarkTex.get(l.id);
-      if (!inside || !tex) continue;
-      const root = new Container();
-      root.position.set(l.x, l.y);
-      const icon = new Sprite(tex);
-      icon.anchor.set(0.5);
-      const caption = new Text({
-        text: l.name,
-        style: { fontFamily: 'Georgia, serif', fontSize: 10, fontStyle: 'italic', fontWeight: '700', fill: 0xfff6dc, stroke: { color: 0x2a1a08, width: 3 } },
-        resolution: 4,
-      });
-      caption.anchor.set(0.5, 0);
-      root.addChild(icon, caption);
-      this.landmarkLayer.addChild(root);
-      this.landmarks.push({ root, icon, caption, x: l.x, y: l.y });
-    }
+  private drawSymbol(b: Badge) {
+    const i = b.shape % SYMBOLS.length;
+    b.symbol.clear().poly(SYMBOLS[i].map((v) => v * R0));
+    if (this.overlayOn && this.interactive) b.symbol.stroke({ width: 7, color: NIGHT, join: 'round' }).poly(SYMBOLS[i].map((v) => v * R0)).fill(darker(b.color)).stroke({ width: 3, color: 0xffffff, join: 'round' });
+    else b.symbol.fill(darker(b.color));
+    b.count.y = SYMBOL_DROP[i] * R0;
   }
 
-  /** Símbolos de terreno de um nível, só os que caem no recorte. */
-  private buildLevel(k: number): Container {
-    const c = new Container();
-    const data = this.symbolData!;
-    const cell = data.cells[k];
-    const L = data.levels[k];
-    const [x0, y0, x1, y1] = this.bounds();
-    const inB = (x: number, y: number) => x >= x0 - cell && x <= x1 + cell && y >= y0 - cell && y <= y1 + cell;
-    const items: { y: number; s: Sprite }[] = [];
-    const add = (tex: Texture, x: number, y: number, w: number) => {
-      const s = new Sprite(tex);
-      s.anchor.set(0.5, 0.92);
-      s.position.set(x, y);
-      s.width = w;
-      s.height = (w * tex.height) / tex.width;
-      items.push({ y, s });
-    };
-    for (let i = 0; i < L.m.length; i += 3) {
-      if (!inB(L.m[i], L.m[i + 1])) continue;
-      const size = L.m[i + 2];
-      add(size >= 5 ? this.terrainTex.peak : this.terrainTex.mount, L.m[i], L.m[i + 1], cell * (1.05 + size * 0.06));
-    }
-    const trees: TerrainIcon[] = ['conifer', 'broadleaf', 'tropical'];
-    const treeW = [0.55, 0.62, 0.66];
-    for (let i = 0; i < L.t.length; i += 3) {
-      if (!inB(L.t[i], L.t[i + 1])) continue;
-      add(this.terrainTex[trees[L.t[i + 2]]], L.t[i], L.t[i + 1], cell * treeW[L.t[i + 2]]);
-    }
-    for (let i = 0; i < L.d.length; i += 2) {
-      if (!inB(L.d[i], L.d[i + 1])) continue;
-      add(this.terrainTex.dune, L.d[i], L.d[i + 1], cell * 0.8);
-    }
-    items.sort((a, b) => a.y - b.y);
-    for (const it of items) c.addChild(it.s);
-    return c;
+  // ---- Leiaute dependente do zoom --------------------------------------------------------
+
+  private requestRender() {
+    this.paintDue = true;
+    this.schedule();
   }
 
-  // ---- Leiaute dependente do zoom -----------------------------------------------
+  private tellZoom() {
+    if (!this.onZoom || !this.map) return;
+    const key = `${this.zoomPercent}/${this.round}`;
+    if (key === this.zoomShown) return;
+    this.zoomShown = key;
+    this.onZoom(this.zoomPercent, this.round);
+  }
 
-  /** Agenda o reposicionamento (marcadores, nomes, símbolos) para o próximo quadro. */
-  private queueLayout() {
-    if (this.layoutQueued) return;
-    this.layoutQueued = true;
-    requestAnimationFrame(() => { this.layoutQueued = false; this.layout(); });
+  /** Novo quadro sem redesenhar a textura do globo. */
+  private schedule() {
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => { this.frame = 0; if (this.round) this.drawGlobe(); this.app.render(); this.tellZoom(); });
+  }
+
+  /** Reposiciona marcadores e nomes quando o gesto dá uma pausa. */
+  private queueLayout(delay = 0) {
+    clearTimeout(this.layoutTimer);
+    this.layoutTimer = window.setTimeout(() => this.layout(), delay);
+  }
+
+  /** Mantém marcadores e textos num tamanho legível durante o zoom (barato, a cada quadro). */
+  private rescale() {
+    if (this.round) return;
+    const s = this.world.scale.x;
+    for (const b of this.badges) {
+      b.px = clamp(b.size * s, MIN_BADGE_PX, MAX_BADGE_PX);
+      b.root.scale.set(b.px / R0 / s);
+    }
+    for (const n of this.names) n.scale.set(1 / s);
+    for (const l of this.overlayLabels) l.root.scale.set(1 / s);
   }
 
   private layout() {
     if (!this.map) return;
-    const s = this.world.scale.x;
-    if (!this.map.detail) void this.loadTiles();
-    this.layoutSymbols(s);
-    this.layoutLandmarks(s);
-    for (const l of this.overlayLabels) l.root.scale.set(1 / s);
-    if (this.interactive) this.layoutBadgesAndNames(s);
-  }
-
-  private layoutSymbols(s: number) {
-    const data = this.symbolData;
-    if (!data) return;
-    let best = 0;
-    data.cells.forEach((cell, k) => {
-      if (Math.abs(Math.log((cell * s) / SYMBOL_SPACING_PX)) < Math.abs(Math.log((data.cells[best] * s) / SYMBOL_SPACING_PX))) best = k;
-    });
-    this.symbolLevels.forEach((c, k) => { if (c) c.visible = k === best; });
-    if (!this.symbolLevels[best]) {
-      const c = this.buildLevel(best);
-      this.symbolLevels[best] = c;
-      this.terrain.addChild(c);
-    }
-  }
-
-  private layoutLandmarks(s: number) {
-    const rel = s / this.fitScale;
-    const px = Math.max(26, Math.min(60, 26 * rel ** 0.35));
-    for (const l of this.landmarks) {
-      l.root.scale.set(1 / s);
-      l.icon.width = l.icon.height = px;
-      l.caption.y = px / 2 + 1;
-      l.caption.visible = rel >= 2.5;
-    }
+    this.rescale();
+    if (this.interactive && !this.round) this.layoutNames(this.world.scale.x);
+    this.drawHighlight();
+    this.requestRender();
   }
 
   /**
-   * Marcadores sempre visíveis: os que se sobrepõem se afastam um pouco, e a
-   * moeda muda de lado se estiver coberta. Os nomes cedem espaço: tentam várias
-   * posições, quebra em duas linhas e fonte menor; se nada couber, somem.
+   * Os nomes cedem espaço aos marcadores: tentam várias posições, quebra em
+   * duas linhas e fonte menor; se nada couber, somem.
    */
-  private layoutBadgesAndNames(s: number) {
+  private layoutNames(s: number) {
     const map = this.map!;
-    const n = map.territories.length;
     // Posições em px de tela (relativas; o deslocamento do mundo não importa).
-    const base = map.territories.map((t) => [t.label[0] * s, t.label[1] * s]);
-    const pos = base.map((p) => [p[0], p[1]]);
-    const MIN_D = BADGE_R * 2 + 3, MAX_OFF = 18;
-    for (let it = 0; it < 6; it++) {
-      let moved = false;
-      for (let i = 0; i < n; i++) {
-        for (let j = i + 1; j < n; j++) {
-          const dx = pos[j][0] - pos[i][0], dy = pos[j][1] - pos[i][1];
-          const d = Math.hypot(dx, dy);
-          if (d >= MIN_D) continue;
-          const ux = d > 0.01 ? dx / d : 1, uy = d > 0.01 ? dy / d : 0;
-          const push = (MIN_D - d) / 2;
-          pos[i][0] -= ux * push; pos[i][1] -= uy * push;
-          pos[j][0] += ux * push; pos[j][1] += uy * push;
-          moved = true;
-        }
-      }
-      for (let i = 0; i < n; i++) {
-        const ox = pos[i][0] - base[i][0], oy = pos[i][1] - base[i][1];
-        const o = Math.hypot(ox, oy);
-        if (o > MAX_OFF) { pos[i][0] = base[i][0] + (ox / o) * MAX_OFF; pos[i][1] = base[i][1] + (oy / o) * MAX_OFF; }
-      }
-      if (!moved) break;
-    }
-
-    // Obstáculos fixos: marcadores, moedas, dados e rótulos de continente.
-    const obstacles: Box[] = [];
-    for (let i = 0; i < n; i++) obstacles.push(box(pos[i][0], pos[i][1], BADGE_R * 2 + 4, BADGE_R * 2 + 4));
-    const coinR = this.overlayOn ? 13 : 8;
-    for (let i = 0; i < n; i++) {
-      const b = this.badges.get(i)!;
-      b.root.position.set(pos[i][0] / s, pos[i][1] / s);
-      b.root.scale.set(1 / s);
-      if (b.dice.visible) obstacles.push(box(pos[i][0], pos[i][1] + 18, b.dice.width + 4, 14));
-      if (!b.coin) continue;
-      b.coin.scale.set(this.overlayOn ? 1.6 : 1);
-      const off = BADGE_R + coinR - 2;
-      const options = [[off, -coinR + 2], [off, coinR - 2], [-off, -coinR + 2], [-off, coinR - 2], [0, -off - 2]];
-      let chosen = options[0];
-      for (const o of options) {
-        const cb = box(pos[i][0] + o[0], pos[i][1] + o[1], coinR * 2, coinR * 2);
-        if (!obstacles.some((ob, k) => k !== i && k < n && hit(cb, ob))) { chosen = o; break; }
-      }
-      b.coin.position.set(chosen[0], chosen[1]);
-      obstacles.push(box(pos[i][0] + chosen[0], pos[i][1] + chosen[1], coinR * 2 + 2, coinR * 2 + 2));
-    }
-    // Rótulos de continente (camada de bônus): também não cobrem marcadores nem moedas.
+    const pos = map.territories.map((t) => [t.label[0] * s, t.label[1] * s]);
+    const obstacles: Box[] = this.badges.map((b, i) => box(pos[i][0], pos[i][1], b.px * 2.2, b.px * 2.1));
+    this.badges.forEach((b, i) => {
+      const k = b.px / R0, [x, y] = pos[i];
+      if (b.dice.visible) obstacles.push(box(x, y + (R0 * 0.95 + 10) * k, 62 * k, 20 * k));
+      if (b.medal) obstacles.push(box(x + b.medal.x * k, y + b.medal.y * k, 28 * k, 28 * k));
+    });
     if (this.overlayOn) {
       for (const l of this.overlayLabels) {
+        if (!l.root.visible) continue;
         const cx = l.x * s, cy = l.y * s;
         const offsets: [number, number][] = [];
-        for (const dy of [-34, 34, -58, 58, -82, 82, -106, 106]) offsets.push([0, dy], [l.w / 2 + 6, dy], [-l.w / 2 - 6, dy]);
+        for (const dy of [0, -30, 30, -54, 54, -78, 78, -102, 102]) offsets.push([0, dy], [l.w / 2 + 6, dy], [-l.w / 2 - 6, dy]);
         // A primeira posição livre; se nenhuma estiver, a que cobre menos coisas.
         let chosen = offsets[0], fewest = Infinity;
         for (const o of offsets) {
           const b = box(cx + o[0], cy + o[1], l.w, l.h);
-          const n = obstacles.reduce((k, ob) => k + (hit(b, ob) ? 1 : 0), 0);
-          if (n < fewest) { fewest = n; chosen = o; }
-          if (n === 0) break;
+          const covered = obstacles.reduce((c, ob) => c + (hit(b, ob) ? 1 : 0), 0);
+          if (covered < fewest) { fewest = covered; chosen = o; }
+          if (covered === 0) break;
         }
-        l.root.pivot.set(-chosen[0], -chosen[1]);
+        l.root.position.set((cx + chosen[0]) / s, (cy + chosen[1]) / s);
         obstacles.push(box(cx + chosen[0], cy + chosen[1], l.w, l.h));
       }
     }
 
     // Nomes, dos territórios maiores para os menores.
     const placed: Box[] = [];
-    const order = map.territories.map((_, i) => i).sort((a, b) => this.sides[b] - this.sides[a]);
+    // O Japão é pequeno, mas é dos primeiros que se procura: o nome entra sempre que couber.
+    const always = (i: number) => map.territories[i].name.startsWith('Japão');
+    const order = map.territories.map((_, i) => i).sort((a, b) => Number(always(b)) - Number(always(a)) || this.sides[b] - this.sides[a]);
     for (const i of order) {
-      const name = this.names.get(i)!;
-      const t = map.territories[i];
-      if (this.sides[i] * s < NAME_MIN_SIDE_PX) { name.visible = false; continue; }
-      const variants: { text: string; style: number }[] = [{ text: t.name, style: 0 }];
-      const split = splitName(t.name);
-      if (split) variants.push({ text: split, style: 0 });
-      variants.push({ text: t.name, style: 1 });
-      if (split) variants.push({ text: split, style: 1 });
-      const diceDown = this.badges.get(i)!.dice.visible ? 14 : 0;
-      let done = false;
-      for (const v of variants) {
+      const name = this.names[i];
+      name.visible = false;
+      const side = this.sides[i] * s;
+      if (side < NAME_MIN_SIDE_PX && !always(i)) continue;
+      const full = map.territories[i].name;
+      const split = splitName(full);
+      const variants = [0, 1].flatMap((style) => (split ? [{ text: full, style }, { text: split, style }] : [{ text: full, style }]));
+      const R = this.badges[i].px * 1.05;
+      const diceDown = this.badges[i].dice.visible ? (18 * R) / R0 : 0;
+      const [px, py] = pos[i];
+      place: for (const v of variants) {
         const m = measure(v.text, v.style);
-        const w = m.w + 4, h = m.h + 2;
-        const [px, py] = pos[i];
-        const spots = [
-          [px, py - BADGE_R - 2 - h / 2],
-          [px, py + BADGE_R + 2 + diceDown + h / 2],
-          [px + BADGE_R + 4 + w / 2, py],
-          [px - BADGE_R - 4 - w / 2, py],
-          [px, py - BADGE_R - 2 - coinR * 2 - h / 2],
-        ];
-        for (const [cx, cy] of spots) {
+        // A medida inclui a folga do contorno branco, que pode encostar no marcador.
+        const w = m.w, h = m.h - 3;
+        // Um nome muito mais largo que o território confundiria com o vizinho.
+        if (w > side * 1.5 && !always(i)) continue;
+        for (const [cx, cy] of [
+          [px, py + R + 2 + diceDown + h / 2],
+          [px, py - R - 2 - h / 2],
+          [px + R + 4 + w / 2, py],
+          [px - R - 4 - w / 2, py],
+        ]) {
           const b = box(cx, cy, w, h);
           if (obstacles.some((o) => hit(b, o)) || placed.some((o) => hit(b, o))) continue;
           placed.push(b);
           if (name.text !== v.text) name.text = v.text;
           if (name.style !== NAME_STYLES[v.style]) name.style = NAME_STYLES[v.style];
           name.position.set(cx / s, cy / s);
-          name.scale.set(1 / s);
           name.visible = true;
-          done = true;
-          break;
+          break place;
         }
-        if (done) break;
       }
-      if (!done) name.visible = false;
     }
   }
 
-  /** Linha tracejada entre os pontos mais próximos de dois territórios. */
-  private drawRoute(g: Graphics, l: Link) {
-    if (!l.pts) return;
-    const [[x1, y1], [x2, y2]] = l.pts;
-    const W = this.map!.width;
-    const dash = 12 * this.unit, gap = 8 * this.unit;
-    if (l.wrap) {
-      const leftFirst = x1 < x2;
-      dashed(g, x1, y1, leftFirst ? 0 : W, (y1 + y2) / 2, dash, gap);
-      dashed(g, x2, y2, leftFirst ? W : 0, (y1 + y2) / 2, dash, gap);
-    } else {
-      dashed(g, x1, y1, x2, y2, dash, gap);
-    }
-    g.stroke({ width: 5.5 * this.unit, color: 0x1d3550, alpha: 0.55 });
-    if (l.wrap) {
-      const leftFirst = x1 < x2;
-      dashed(g, x1, y1, leftFirst ? 0 : W, (y1 + y2) / 2, dash, gap);
-      dashed(g, x2, y2, leftFirst ? W : 0, (y1 + y2) / 2, dash, gap);
-    } else {
-      dashed(g, x1, y1, x2, y2, dash, gap);
-    }
-    g.stroke({ width: 3 * this.unit, color: 0xffffff, alpha: 0.95 });
+  // ---- Câmera ------------------------------------------------------------------------------
+
+  private bounds(): [number, number, number, number] {
+    const m = this.map!;
+    return m.bounds ?? [0, 0, m.width, m.height];
   }
 
-  // ---- Pan / zoom ------------------------------------------------------------
+  /** Retângulo livre da tela, entre as barras e painéis. */
+  private freeArea() {
+    const { top, right, bottom, left } = this.insets;
+    return {
+      x: left, y: top,
+      w: Math.max(120, this.host.clientWidth - left - right),
+      h: Math.max(120, this.host.clientHeight - top - bottom),
+    };
+  }
 
-  private setupPanZoom() {
-    const stage = this.app.stage;
-    stage.eventMode = 'static';
-    stage.hitArea = this.app.screen;
-    let dragging = false;
-    let last = { x: 0, y: 0 };
+  /** O centro da área livre nunca sai do mapa. */
+  private clampCamera() {
+    const [x0, y0, x1, y1] = this.bounds();
+    const f = this.freeArea();
+    const s = this.world.scale.x;
+    const cx = f.x + f.w / 2, cy = f.y + f.h / 2;
+    this.world.x = clamp(this.world.x, cx - x1 * s, cx - x0 * s);
+    this.world.y = clamp(this.world.y, cy - y1 * s, cy - y0 * s);
+  }
+
+  private centerOn(x: number, y: number, s: number) {
+    this.unroll();
+    const f = this.freeArea();
+    this.world.scale.set(s);
+    this.world.position.set(f.x + f.w / 2 - x * s, f.y + f.h / 2 - y * s);
+    this.clampCamera();
+    this.layout();
+  }
+
+  /** O mapa inteiro na área livre. */
+  fitToScreen() {
+    if (!this.map) return;
+    this.unroll();
+    const [x0, y0, x1, y1] = this.bounds();
+    const f = this.freeArea();
+    this.fitScale = Math.min(f.w / (x1 - x0), f.h / (y1 - y0)) * 0.97;
+    this.centerOn((x0 + x1) / 2, (y0 + y1) / 2, this.fitScale);
+  }
+
+  /**
+   * Enquadramento inicial da partida. Num celular em pé o mapa-múndi inteiro
+   * ficaria minúsculo, então aproxima até ocupar a altura, onde houver mais
+   * territórios de `ids`.
+   */
+  fitForPlay(ids: number[]) {
+    this.fitToScreen();
+    if (!this.map || !ids.length) return;
+    const [, y0, , y1] = this.bounds();
+    const f = this.freeArea();
+    const cover = this.baseScale();
+    if (cover === this.fitScale) return;
+    const xs = ids.map((id) => this.map!.territories[id].label[0]);
+    const reach = f.w / cover / 2;
+    const best = xs.map((x) => xs.filter((o) => Math.abs(o - x) < reach)).reduce((a, b) => (b.length > a.length ? b : a));
+    this.centerOn(best.reduce((a, x) => a + x, 0) / best.length, (y0 + y1) / 2, cover);
+  }
+
+  /** Desfaz o último `reveal`, se a câmera não foi mexida depois dele. */
+  restore() {
+    const back = this.beforeReveal;
+    this.beforeReveal = null;
+    if (this.round || !back || Math.hypot(this.world.x - back.to.x, this.world.y - back.to.y) > 2 || Math.abs(this.world.scale.x / back.to.s - 1) > 0.01) return;
+    this.glide(back.from);
+  }
+
+  /** Se um dos territórios estiver fora da área livre, desliza a câmera até caberem. */
+  reveal(ids: number[]) {
+    if (this.morphing) return;
+    if (this.round) {
+      const spots = ids.map((id) => this.map!.territories[id].label);
+      if (spots.every(([x, y]) => this.globe.project(x, y)[2] > 0.6)) return;
+      // O meio pelo lado mais curto: Alasca e Sibéria são vizinhos no globo.
+      const w = this.bounds()[2] - this.bounds()[0], [ax, ay] = spots[0], [bx, by] = spots[spots.length - 1];
+      const dx = bx - ax - w * Math.round((bx - ax) / w);
+      this.spinTo(ax + dx / 2, (ay + by) / 2);
+      return;
+    }
+    const f = this.freeArea(), pad = 36;
+    const at = ids.map((id) => this.territoryScreenPos(id));
+    if (at.every(([x, y]) => x > f.x + pad && x < f.x + f.w - pad && y > f.y + pad && y < f.y + f.h - pad)) return;
+    const xs = ids.map((id) => this.badges[id].root.x), ys = ids.map((id) => this.badges[id].root.y);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    // Alasca–Sibéria: não cabem juntos, então a câmera fica onde está.
+    if (x1 - x0 > this.map!.width / 2) return;
+    const from = { x: this.world.x, y: this.world.y, s: this.world.scale.x };
+    const s = Math.max(this.fitScale * MIN_ZOOM, Math.min(from.s, (f.w - pad * 2) / Math.max(1, x1 - x0), (f.h - pad * 2) / Math.max(1, y1 - y0)));
+    const to = { x: f.x + f.w / 2 - ((x0 + x1) / 2) * s, y: f.y + f.h / 2 - ((y0 + y1) / 2) * s };
+    this.glide({ ...to, s }, (end) => { this.beforeReveal = { from: this.beforeReveal?.from ?? from, to: end }; });
+  }
+
+  /** Leva a câmera a uma posição com uma animação curta. */
+  private glide(to: Camera, done?: (end: Camera) => void) {
+    const from = { x: this.world.x, y: this.world.y, s: this.world.scale.x };
+    this.animate(240, (k) => {
+      const e = 1 - (1 - k) ** 3;
+      this.world.scale.set(from.s + (to.s - from.s) * e);
+      this.world.position.set(from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e);
+      if (k < 1) this.rescale();
+      else { this.clampCamera(); this.layout(); done?.({ x: this.world.x, y: this.world.y, s: this.world.scale.x }); }
+    });
+  }
+
+  /** Muda o zoom na hora. `level` é o destino, se a mudança atravessar do plano para o globo ou de volta. */
+  private zoomAt(x: number, y: number, factor: number, level = this.level * factor) {
+    if (this.morphing) return;
+    if (this.round) {
+      this.globeS = Math.max(this.globeBelow() * MIN_GLOBE, this.globeS * factor);
+      if (this.globeS >= this.globeBelow()) this.exitGlobe(level);
+      else this.schedule();
+      return;
+    }
+    const old = this.world.scale.x;
+    if (factor < 1 && this.interactive && old * factor < this.globeBelow()) { this.enterGlobe(level); return; }
+    const next = clamp(old * factor, this.fitScale * MIN_ZOOM, this.baseScale() * MAX_ZOOM);
+    this.world.x = x - ((x - this.world.x) * next) / old;
+    this.world.y = y - ((y - this.world.y) * next) / old;
+    this.world.scale.set(next);
+    this.clampCamera();
+    this.rescale();
+    this.requestRender();
+  }
+
+  // ---- Toque e mouse --------------------------------------------------------------------------
+
+  /** Território num ponto do canvas: marcador, depois forma, depois marcador próximo. */
+  private hitTest(x: number, y: number, slop: number): number | null {
+    if (!this.map) return null;
+    if (this.morphing) return null;
+    const s = this.world.scale.x;
+    const at = this.round ? this.globe.unproject(x, y) : [(x - this.world.x) / s, (y - this.world.y) / s];
+    let near = -1, nearD = Infinity, inside = false;
+    this.badges.forEach((b, id) => {
+      if (!b.root.visible) return;
+      const [bx, by] = this.territoryScreenPos(id), d = Math.hypot(bx - x, by - y);
+      if (d < nearD) { nearD = d; near = id; inside = d <= b.px; }
+    });
+    if (inside) return near;
+    if (!at) return null;
+    const [mx, my] = at;
+    for (const { territory, poly, box: b } of this.shapes) {
+      if (mx < b.x0 || mx > b.x1 || my < b.y0 || my > b.y1) continue;
+      if (pointInRing(mx, my, poly.outer) && !poly.holes.some((h) => pointInRing(mx, my, h))) return territory;
+    }
+    return nearD <= slop ? near : null;
+  }
+
+  private setupPointers() {
+    const canvas = this.app.canvas;
+    const pointers = new Map<number, { x: number; y: number }>();
     let moved = 0;
+    /** O gesto atual não é um toque simples (arrastou, usou dois dedos ou foi longo). */
+    let consumed = false;
+    let pressTimer = 0;
+    let longPressed = false;
+    let hovered: number | null = null;
+    const local = (e: MouseEvent) => {
+      const r = canvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
 
-    stage.on('pointerdown', (e: FederatedPointerEvent) => {
-      dragging = true; moved = 0; this.dragged = false;
-      last = { x: e.global.x, y: e.global.y };
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      const p = local(e);
+      if (pointers.size === 0) { moved = 0; consumed = false; } else consumed = true;
+      this.goal = null;
+      pointers.set(e.pointerId, p);
+      canvas.setPointerCapture(e.pointerId);
+      clearTimeout(pressTimer);
+      if (e.pointerType === 'mouse' || consumed || !this.interactive) return;
+      pressTimer = window.setTimeout(() => {
+        const id = this.hitTest(p.x, p.y, TOUCH_SLOP);
+        if (id === null) return;
+        consumed = longPressed = true;
+        this.events.onLongPress?.(id, e.clientX, e.clientY);
+      }, LONG_PRESS_MS);
     });
-    stage.on('pointermove', (e: FederatedPointerEvent) => {
-      if (!dragging) return;
-      const dx = e.global.x - last.x, dy = e.global.y - last.y;
+
+    canvas.addEventListener('pointermove', (e) => {
+      const p = local(e);
+      const last = pointers.get(e.pointerId);
+      if (!last) {
+        if (e.pointerType !== 'mouse' || !this.interactive) return;
+        const id = this.hitTest(p.x, p.y, 0);
+        if (id !== null || hovered !== null) this.events.onHover?.(id, e.clientX, e.clientY);
+        hovered = id;
+        canvas.style.cursor = id === null ? 'grab' : 'pointer';
+        return;
+      }
+      const dx = p.x - last.x, dy = p.y - last.y;
+      pointers.set(e.pointerId, p);
+      if (longPressed) return;
+      const other = [...pointers].find(([id]) => id !== e.pointerId)?.[1];
+      if (other) {
+        // Pinça: zoom no meio dos dedos, que também arrasta.
+        const before = Math.hypot(last.x - other.x, last.y - other.y);
+        const after = Math.hypot(p.x - other.x, p.y - other.y);
+        this.pan(dx / 2, dy / 2);
+        if (before > 0) this.zoomAt((p.x + other.x) / 2, (p.y + other.y) / 2, after / before);
+        return;
+      }
       moved += Math.abs(dx) + Math.abs(dy);
-      if (moved > 5) this.dragged = true;
-      this.world.x += dx; this.world.y += dy;
-      last = { x: e.global.x, y: e.global.y };
-    });
-    const end = () => { if (dragging && this.dragged) this.queueLayout(); dragging = false; };
-    stage.on('pointerup', end);
-    stage.on('pointerupoutside', end);
-    stage.on('pointertap', (e: FederatedPointerEvent) => {
-      if (!this.dragged && e.target === stage) this.events.onBackgroundClick?.();
+      // Um dedo sempre treme um pouco: só vira arrasto depois de uma folga.
+      if (!consumed && moved < (e.pointerType === 'mouse' ? 5 : 10)) return;
+      consumed = true;
+      clearTimeout(pressTimer);
+      this.pan(dx, dy);
+      if (this.round) return;
+      this.clampCamera();
+      this.requestRender();
     });
 
-    this.app.canvas.addEventListener('wheel', (ev) => {
-      ev.preventDefault();
-      const factor = Math.exp(-ev.deltaY * 0.0015);
-      const old = this.world.scale.x;
-      const next = Math.min(this.fitScale * MAX_ZOOM, Math.max(this.fitScale * MIN_ZOOM, old * factor));
-      const rect = this.app.canvas.getBoundingClientRect();
-      const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
-      this.world.x = mx - ((mx - this.world.x) * next) / old;
-      this.world.y = my - ((my - this.world.y) * next) / old;
-      this.world.scale.set(next);
-      // Marcadores com tamanho constante já neste quadro; o resto no próximo.
-      for (const b of this.badges.values()) b.root.scale.set(1 / next);
-      for (const t of this.names.values()) t.scale.set(1 / next);
-      this.queueLayout();
+    const end = (e: PointerEvent, cancelled: boolean) => {
+      if (!pointers.delete(e.pointerId)) return;
+      clearTimeout(pressTimer);
+      if (longPressed) { longPressed = false; this.events.onLongPressEnd?.(); }
+      if (pointers.size > 0) return;
+      if (consumed) { this.queueLayout(); return; }
+      if (cancelled || !this.interactive) return;
+      const p = local(e);
+      const id = this.hitTest(p.x, p.y, e.pointerType === 'mouse' ? MOUSE_SLOP : TOUCH_SLOP);
+      if (id === null) this.events.onBackgroundClick?.();
+      else this.events.onTerritoryClick?.(id, { shift: e.shiftKey }, e.clientX, e.clientY);
+    };
+    canvas.addEventListener('pointerup', (e) => end(e, false));
+    canvas.addEventListener('pointercancel', (e) => end(e, true));
+    canvas.addEventListener('pointerleave', (e) => {
+      if (e.pointerType !== 'mouse') return;
+      hovered = null;
+      this.events.onHover?.(null, 0, 0);
+    });
+    canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+    canvas.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      const p = local(e);
+      // Pinça no touchpad chega como roda com Ctrl, em passos bem menores.
+      const delta = clamp(e.deltaY * (e.deltaMode === 1 ? 33 : 1), -150, 150);
+      this.zoomSoon(p.x, p.y, (this.goal?.s ?? this.level) * Math.exp(-delta * (e.ctrlKey ? 0.008 : WHEEL_STEP)));
     }, { passive: false });
   }
 
   /** Posição na tela (px CSS) do marcador de um território. */
   territoryScreenPos(id: number): [number, number] {
-    const b = this.badges.get(id);
-    const [x, y] = b ? [b.root.x, b.root.y] : this.map!.territories[id].label;
+    const [x, y] = this.map!.territories[id].label;
+    if (this.round) { const p = this.globe.project(x, y); return [p[0], p[1]]; }
     const s = this.world.scale.x;
     return [this.world.x + x * s, this.world.y + y * s];
-  }
-
-  fitToScreen() {
-    if (!this.map) return;
-    const [x0, y0, x1, y1] = this.bounds();
-    const width = Math.max(200, this.host.clientWidth - this.insetLeft - this.insetRight);
-    const height = Math.max(200, this.host.clientHeight - 64);
-    const s = this.computeFit();
-    this.fitScale = s;
-    this.world.scale.set(s);
-    this.world.x = this.insetLeft + (width - (x1 - x0) * s) / 2 - x0 * s;
-    this.world.y = 64 + (height - (y1 - y0) * s) / 2 - y0 * s;
-    for (const b of this.badges.values()) b.root.scale.set(1 / s);
-    this.layout();
   }
 }
 

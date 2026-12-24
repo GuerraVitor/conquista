@@ -3,7 +3,7 @@
 import { assignObjectives, objectiveMet } from './objectives';
 import { nextInt, rollDie, shuffle } from './rng';
 import { RULES } from './rules';
-import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState, type Player, type PlayerKind, type WinMode } from './types';
+import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState, type Player, type PlayerKind, type SpecialKind, type WinMode } from './types';
 
 export interface PlayerSetup {
   name: string;
@@ -31,38 +31,42 @@ export function reinforcementsFor(s: GameState, map: GameMap, player: number): n
   return total;
 }
 
-/** Moedas que o jogador recebe no início do turno (soma dos especiais que domina). */
-export function incomeFor(s: GameState, map: GameMap, player: number): number {
-  let total = 0;
-  for (let t = 0; t < map.territoryCount; t++) if (s.owner[t] === player) total += map.income[t];
-  return total;
+/** Reforço no início da vez: na primeira rodada, quem joga antes recebe menos. */
+function turnReinforcements(s: GameState, map: GameMap, player: number): number {
+  const base = reinforcementsFor(s, map, player);
+  if (s.round > 1) return base;
+  const n = s.players.length;
+  const [first, last] = RULES.firstRound;
+  return Math.max(1, Math.round(base * (first + ((last - first) * ((player - s.firstPlayer + n) % n)) / (n - 1))));
 }
 
-/** Territórios do jogador com algum upgrade de dado. */
-export function upgradedCount(s: GameState, player: number): number {
-  let n = 0;
-  s.owner.forEach((o, t) => { if (o === player && (s.atkLevel[t] > 0 || s.defLevel[t] > 0)) n++; });
+/** Quantos especiais de cada tipo o jogador domina. */
+export function specialsOf(s: GameState, map: GameMap, player: number): Record<SpecialKind, number> {
+  const n = { atk: 0, def: 0 };
+  s.owner.forEach((o, t) => { const kind = map.special[t]; if (o === player && kind) n[kind]++; });
   return n;
 }
 
-/** Custo do próximo nível, ou null se já está no máximo. */
-export function nextUpgradeCost(level: number): number | null {
-  return level < RULES.upgradeCost.length ? RULES.upgradeCost[level] : null;
+/** Especiais do jogador cujo reforço de dado ainda não está no mapa: recém-conquistados, ou que perderam o território reforçado. */
+function unplaced(s: GameState, map: GameMap, player: number): number[] {
+  return territoriesOf(s, player).filter((t) => map.special[t] && !s.placed.some((b) => b.special === t && b.player === player));
 }
 
-/** Motivo pelo qual o upgrade não pode ser comprado agora, ou null se pode. */
-export function upgradeBlocker(s: GameState, territory: number, kind: 'atk' | 'def'): string | null {
-  const me = s.current;
-  if (!['reinforce', 'attack', 'fortify'].includes(s.phase)) return 'não é possível comprar agora';
-  if (s.owner[territory] !== me) return 'só é possível melhorar territórios seus';
-  const level = kind === 'atk' ? s.atkLevel[territory] : s.defLevel[territory];
-  const cost = nextUpgradeCost(level);
-  if (cost === null) return 'esse dado já está no máximo (d12)';
-  if (s.players[me].coins < cost) return `faltam moedas (custa ${cost})`;
-  const alreadyUpgraded = s.atkLevel[territory] > 0 || s.defLevel[territory] > 0;
-  if (!alreadyUpgraded && upgradedCount(s, me) >= RULES.maxUpgradedTerritories) {
-    return `limite de ${RULES.maxUpgradedTerritories} territórios melhorados`;
-  }
+/** Quantos reforços de dado o jogador tem a colocar no fim da vez. */
+export function pendingBoosts(s: GameState, map: GameMap, player: number): Record<SpecialKind, number> {
+  const n = { atk: 0, def: 0 };
+  for (const t of unplaced(s, map, player)) n[map.special[t]!]++;
+  return n;
+}
+
+const levelsOf = (s: GameState, kind: SpecialKind) => (kind === 'atk' ? s.atkLevel : s.defLevel);
+
+/** Motivo pelo qual o reforço de dado não pode ir para esse território, ou null se pode. */
+export function boostBlocker(s: GameState, territory: number, kind: SpecialKind): string | null {
+  if (s.phase !== 'boost') return 'os dados são reforçados no fim da vez';
+  if (s.owner[territory] !== s.current) return 'escolha um território seu';
+  if (s.boosts[kind] === 0) return kind === 'atk' ? 'não há mais reforço de ataque' : 'não há mais reforço de defesa';
+  if (levelsOf(s, kind)[territory] >= RULES.dieSides.length - 1) return 'esse dado já está no máximo (d12)';
   return null;
 }
 
@@ -77,6 +81,11 @@ export function attackTargets(s: GameState, map: GameMap, from: number): number[
 /** Quantos exércitos podem sair de `from` no remanejamento. */
 export function movableFrom(s: GameState, from: number): number {
   return Math.max(0, s.armies[from] - 1 - s.frozen[from]);
+}
+
+/** Há alguma tropa que possa ser remanejada? */
+export function canFortify(s: GameState, map: GameMap): boolean {
+  return territoriesOf(s, s.current).some((t) => movableFrom(s, t) > 0 && map.adjacency[t].some((n) => s.owner[n] === s.current));
 }
 
 export function fortifyTargets(s: GameState, map: GameMap, from: number): number[] {
@@ -97,25 +106,31 @@ export function newGame(map: GameMap, setups: PlayerSetup[], seed: number, optio
   const winMode = options.winMode ?? 'objective';
   const n = map.territoryCount;
   const holder = { rng: seed >>> 0 };
-  const players: Player[] = setups.map((p, id) => ({ id, name: p.name, color: p.color, kind: p.kind, alive: true, objective: null, coins: 0 }));
+  const players: Player[] = setups.map((p, id) => ({ id, name: p.name, color: p.color, kind: p.kind, alive: true, objective: null,  }));
   const first = nextInt(holder, players.length);
   if (winMode === 'objective') assignObjectives(holder, map, players);
 
-  // Distribui os territórios embaralhados um a um. A distribuição começa pelo
-  // último a jogar, para que as sobras fiquem com quem joga depois.
+  // Distribui um a um: primeiro os especiais, para ninguém começar com muitos a
+  // mais, depois o resto. Começa pelo último a jogar, para que as sobras fiquem
+  // com quem joga depois. Se alguém já sair com um grupo inteiro, embaralha de novo.
+  const all = Array.from({ length: n }, (_, i) => i);
   const owner = new Array<number>(n).fill(-1);
-  const order = shuffle(holder, Array.from({ length: n }, (_, i) => i));
-  order.forEach((t, i) => {
-    owner[t] = (first - 1 - (i % players.length) + players.length * 2) % players.length;
-  });
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const order = [...shuffle(holder, all.filter((t) => map.special[t])), ...shuffle(holder, all.filter((t) => !map.special[t]))];
+    order.forEach((t, i) => {
+      owner[t] = (first - 1 - (i % players.length) + players.length * 2) % players.length;
+    });
+    if (!map.groups.some((g) => g.territories.every((t) => owner[t] === owner[g.territories[0]]))) break;
+  }
 
   const s: GameState = {
-    version: 2,
+    version: 4,
+    seed,
     winMode,
     rng: holder.rng,
     players,
     owner,
-    armies: new Array(n).fill(1),
+    armies: new Array(n).fill(RULES.startArmies),
     atkLevel: new Array(n).fill(0),
     defLevel: new Array(n).fill(0),
     round: 1,
@@ -125,13 +140,13 @@ export function newGame(map: GameMap, setups: PlayerSetup[], seed: number, optio
     reinforcements: 0,
     conquests: 0,
     occupy: null,
+    placed: [],
+    boosts: { atk: 0, def: 0 },
     frozen: new Array(n).fill(0),
     winner: null,
   };
-  s.reinforcements = reinforcementsFor(s, map, first);
-  const income = incomeFor(s, map, first);
-  s.players[first].coins += income;
-  return { state: s, events: [{ type: 'turnStarted', player: first, round: 1, reinforcements: s.reinforcements, income }] };
+  s.reinforcements = turnReinforcements(s, map, first);
+  return { state: s, events: [{ type: 'turnStarted', player: first, round: 1, reinforcements: s.reinforcements }] };
 }
 
 // ---- Combate -----------------------------------------------------------------
@@ -163,6 +178,27 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
     if (!phases.includes(s.phase)) throw new IllegalAction(`ação "${action.type}" não é permitida na fase "${s.phase}"`);
   };
   const adjacent = (a: number, b: number) => map.adjacency[a].includes(b);
+
+  const passTurn = () => {
+    s.boosts = { atk: 0, def: 0 };
+    let next = me;
+    do {
+      next = (next + 1) % s.players.length;
+      if (next === s.firstPlayer) s.round++;
+    } while (!s.players[next].alive);
+    s.current = next;
+    s.phase = 'reinforce';
+    s.conquests = 0;
+    s.frozen.fill(0);
+    s.reinforcements = turnReinforcements(s, map, next);
+    events.push({ type: 'turnStarted', player: next, round: s.round, reinforcements: s.reinforcements });
+  };
+  /** Depois de atacar e mover: abre o reforço de dados só se houver algum a colocar. */
+  const finishMoves = () => {
+    s.boosts = pendingBoosts(s, map, me);
+    if (s.boosts.atk + s.boosts.def > 0) s.phase = 'boost';
+    else passTurn();
+  };
 
   switch (action.type) {
     case 'place': {
@@ -201,9 +237,9 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
       if (s.armies[to] === 0) {
         s.owner[to] = me;
         s.conquests++;
-        // Um território conquistado perde um nível de upgrade (ver plano).
-        s.atkLevel[to] = Math.max(0, s.atkLevel[to] - 1);
-        s.defLevel[to] = Math.max(0, s.defLevel[to] - 1);
+        // O reforço de dado some na conquista; quem o colocou e ainda tem o especial ganha outro.
+        s.atkLevel[to] = s.defLevel[to] = 0;
+        s.placed = s.placed.filter((b) => b.territory !== to);
         events.push({ type: 'conquered', player: me, territory: to, from });
 
         if (territoriesOf(s, defender).length === 0) {
@@ -247,7 +283,9 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
 
     case 'endAttack': {
       needPhase('attack');
-      s.phase = 'fortify';
+      // Ordem da vez: distribuir, atacar, mover, reforçar os dados. Passo sem nada a fazer é pulado.
+      if (canFortify(s, map)) s.phase = 'fortify';
+      else finishMoves();
       break;
     }
 
@@ -267,34 +305,23 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
     }
 
     case 'endTurn': {
-      needPhase('attack', 'fortify');
-      let next = me;
-      do {
-        next = (next + 1) % s.players.length;
-        if (next === s.firstPlayer) s.round++;
-      } while (!s.players[next].alive);
-      s.current = next;
-      s.phase = 'reinforce';
-      s.conquests = 0;
-      s.frozen.fill(0);
-      s.reinforcements = reinforcementsFor(s, map, next);
-      const income = incomeFor(s, map, next);
-      s.players[next].coins += income;
-      events.push({ type: 'turnStarted', player: next, round: s.round, reinforcements: s.reinforcements, income });
+      needPhase('attack', 'fortify', 'boost');
+      if (s.phase === 'boost') passTurn();
+      else finishMoves();
       break;
     }
 
-    case 'upgrade': {
+    case 'boost': {
       const { territory, kind } = action;
       if (territory < 0 || territory >= map.territoryCount) throw new IllegalAction('território inválido');
-      if (kind !== 'atk' && kind !== 'def') throw new IllegalAction('tipo de upgrade inválido');
-      const blocker = upgradeBlocker(s, territory, kind);
+      if (kind !== 'atk' && kind !== 'def') throw new IllegalAction('tipo de reforço inválido');
+      const blocker = boostBlocker(s, territory, kind);
       if (blocker) throw new IllegalAction(blocker);
-      const levels = kind === 'atk' ? s.atkLevel : s.defLevel;
-      const cost = nextUpgradeCost(levels[territory])!;
+      const levels = levelsOf(s, kind);
       levels[territory]++;
-      s.players[me].coins -= cost;
-      events.push({ type: 'upgraded', player: me, territory, kind, level: levels[territory], cost });
+      s.placed.push({ special: unplaced(s, map, me).find((t) => map.special[t] === kind)!, player: me, territory });
+      s.boosts[kind]--;
+      events.push({ type: 'boosted', player: me, territory, kind, level: levels[territory] });
       break;
     }
 
