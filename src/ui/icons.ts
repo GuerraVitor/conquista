@@ -1,6 +1,7 @@
 // Ícones em traço (24×24), herdam a cor do texto.
 const PATHS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
+  warning: '<path d="M12 3.500L2.500 20h19zM12 10v4.500M12 17.300v.200"/>',
   minus: '<path d="M5 12h14"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',

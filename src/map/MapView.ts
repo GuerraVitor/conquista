@@ -103,7 +103,10 @@ interface Badge {
   /** Placa com os dados reforçados (espada d8, escudo d10). */
   dice: Container;
   diceKey: string;
-  /** Votos recebidos na votação. */
+  /** Etiqueta ao lado do número (votos, chance, tropas que se movem). */
+  tag: Container;
+  tagPlate: Graphics;
+  tagText: string;
   votes: Text;
   color: number;
   /** Número do símbolo do dono. */
@@ -114,6 +117,8 @@ interface Badge {
   px: number;
   /** Aumento momentâneo da animação de pulso. */
   pop: number;
+  /** Aumento enquanto mostra uma prévia. */
+  grow: number;
 }
 
 interface Camera { x: number; y: number; s: number }
@@ -378,7 +383,7 @@ export class MapView {
       if (!b.root.visible) return;
       b.px = clamp(b.size * s * 0.8, MIN_BADGE_PX + 1.5, MAX_BADGE_PX) * (0.6 + 0.4 * z);
       b.root.position.set(x, y);
-      b.root.scale.set((b.px / R0) * b.pop);
+      b.root.scale.set((b.px / R0) * b.pop * b.grow);
     });
     for (const l of this.overlayLabels) {
       const [x, y, z] = this.globe.project(l.x, l.y);
@@ -467,10 +472,15 @@ export class MapView {
     this.requestRender();
   }
 
-  setArmies(id: number, n: number) {
+  /** `preview`: número de uma jogada ainda não confirmada, em dourado. */
+  setArmies(id: number, n: number, preview = false) {
     const b = this.badges[id];
-    const text = String(n);
-    if (b.count.text === text) return;
+    const text = String(n), fill = preview ? GOLD : 0xffffff;
+    if (b.count.text === text && b.count.style.fill === fill) return;
+    b.count.style.fill = fill;
+    // A prévia cresce, para ser vista mesmo com o mapa pequeno.
+    b.grow = preview ? 1.35 : 1;
+    if (!this.round) b.root.scale.set((b.px / R0 / this.world.scale.x) * b.pop * b.grow);
     b.count.text = text;
     b.count.style.fontSize = text.length > 2 ? 15 : text.length > 1 ? 20 : 24;
     this.requestRender();
@@ -504,12 +514,26 @@ export class MapView {
 
   /** Votos em cada território durante a votação (vazio = sem votação). */
   setVotes(votes: Map<number, number>) {
+    this.setTags(new Map([...votes].filter(([, n]) => n > 0).map(([t, n]) => [t, `+${n}`])));
+  }
+
+  /** Etiqueta branca ao lado do número: votos, chance de vencer, tropas que saem ou entram. */
+  setTags(tags: Map<number, string>) {
+    let changed = false;
     this.badges.forEach((b, id) => {
-      const n = votes.get(id) ?? 0;
-      b.votes.parent!.visible = n > 0;
-      if (n) b.votes.text = `+${n}`;
+      const text = tags.get(id) ?? '';
+      if (b.tagText === text) return;
+      changed = true;
+      b.tagText = text;
+      b.tag.visible = text !== '';
+      if (!text) return;
+      b.votes.text = text;
+      const w = Math.max(28, b.votes.width + 14);
+      b.tagPlate.clear().roundRect(-w / 2, -14, w, 28, 14).fill(0xffffff).stroke({ width: 2, color: NIGHT });
+      // Cresce para a esquerda, sem cobrir o número de tropas.
+      b.tag.x = -R0 * 1.25 - (w - 28) / 2;
     });
-    this.requestRender();
+    if (changed) this.requestRender();
   }
 
   // ---- Destaques -----------------------------------------------------------------
@@ -578,7 +602,7 @@ export class MapView {
     const b = this.badges[id];
     this.animate(350, (k) => {
       b.pop = 1 + 0.4 * Math.sin(k * Math.PI);
-      if (!this.round) b.root.scale.set((b.px / R0 / this.world.scale.x) * b.pop);
+      if (!this.round) b.root.scale.set((b.px / R0 / this.world.scale.x) * b.pop * b.grow);
     });
   }
 
@@ -771,16 +795,16 @@ export class MapView {
       medal.position.set(R0 * 1.25, -R0);
       root.addChild(medal);
     }
-    const ballot = new Container();
+    const ballot = new Container(), tagPlate = new Graphics();
     const votes = this.text('', 17, '800', NIGHT);
     votes.anchor.set(0.5);
-    ballot.addChild(new Graphics().circle(0, 0, 14).fill(0xffffff).stroke({ width: 2, color: NIGHT }), votes);
+    ballot.addChild(tagPlate, votes);
     ballot.position.set(-R0 * 1.25, -R0);
     ballot.visible = false;
     root.addChild(ballot);
     this.badgeLayer.addChild(root);
     const room = this.map!.pieces ? this.map!.pieces.radius[t.id] * 0.8 : this.sides[t.id] * 0.24;
-    const badge: Badge = { root, symbol, count, medal, dice, diceKey: '6/6', votes, color: NEUTRAL, shape: 0, size: Math.min(room, this.unit * 1.15), px: R0, pop: 1 };
+    const badge: Badge = { root, symbol, count, medal, dice, diceKey: '6/6', tag: ballot, tagPlate, tagText: '', votes, color: NEUTRAL, shape: 0, size: Math.min(room, this.unit * 1.15), px: R0, pop: 1, grow: 1 };
     this.badges[t.id] = badge;
     this.drawSymbol(badge);
 
@@ -832,7 +856,7 @@ export class MapView {
     const s = this.world.scale.x;
     for (const b of this.badges) {
       b.px = clamp(b.size * s, MIN_BADGE_PX, MAX_BADGE_PX);
-      b.root.scale.set(b.px / R0 / s);
+      b.root.scale.set((b.px / R0 / s) * b.grow);
     }
     for (const n of this.names) n.scale.set(1 / s);
     for (const l of this.overlayLabels) l.root.scale.set(1 / s);
