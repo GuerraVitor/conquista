@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { newGame } from './engine';
-import { conquestEffects, lostSince } from './preview';
+import { conquestEffects, lostSince, recapSince } from './preview';
 import type { GameMap, GameState } from './types';
 import { generateMap } from '../map/generate';
 import { toGameMap } from './rules';
@@ -50,5 +50,21 @@ describe('prévia de uma conquista', () => {
 
   it('lista o que foi perdido desde a última vez', () => {
     expect(lostSince([0, 0, 1, 0], [0, 1, 0, 2], 0)).toEqual([1, 3]);
+  });
+
+  it('resume o que mudou: primeiro as perdas, e os continentes que outros fecharam', () => {
+    const g = map.groups[0];
+    const before = Array.from({ length: map.territoryCount }, () => 1);
+    for (const t of g.territories) before[t] = 2;
+    const mine = g.territories[g.territories.length - 1], other = map.groups[1].territories[0];
+    before[mine] = 0;
+    const now = before.slice();
+    now[mine] = 2;
+    now[other] = 2;
+    const r = recapSince(before, now, map, 0);
+    expect(r.changes[0]).toEqual({ territory: mine, by: 2, mine: true });
+    expect(r.changes).toHaveLength(2);
+    expect(r.closed).toEqual([{ player: 2, name: g.name, bonus: g.bonus }]);
+    expect(recapSince(now, now, map, 0)).toEqual({ changes: [], closed: [] });
   });
 });

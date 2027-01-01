@@ -1,7 +1,7 @@
 // Bot heurístico. É determinístico (não sorteia nada): dado o mesmo estado,
 // escolhe sempre a mesma ação. O azar fica só nos dados do motor.
 import { applyAction, attackTargets, dieSides, fortifyTargets, movableFrom, territoriesOf, boostBlocker } from './engine';
-import type { Action, GameMap, GameState } from './types';
+import type { Action, GameEvent, GameMap, GameState } from './types';
 
 interface Ctx {
   s: GameState;
@@ -49,6 +49,36 @@ export function autoTurn(start: GameState, map: GameMap, until: 'boost' | 'end')
     s = applyAction(s, map, action).state;
   }
   return actions;
+}
+
+/** Um combate inteiro do bot: todas as rolagens seguidas do mesmo ataque e, se conquistar, a ocupação. */
+export interface Combat {
+  from: number;
+  to: number;
+  actions: Action[];
+  battles: Extract<GameEvent, { type: 'battle' }>[];
+  conquered: boolean;
+}
+
+/** O combate que o bot da vez vai fazer agora, sem aplicar nada. Null se a próxima jogada não é um ataque. */
+export function planCombat(start: GameState, map: GameMap): Combat | null {
+  const first = botAction(start, map);
+  if (first.type !== 'attack') return null;
+  const out: Combat = { from: first.from, to: first.to, actions: [], battles: [], conquered: false };
+  let s = start;
+  for (let next: Action = first; next.type === 'attack' && next.from === first.from && next.to === first.to;) {
+    const { state, events } = applyAction(s, map, next);
+    out.actions.push(next);
+    for (const e of events) {
+      if (e.type === 'battle') out.battles.push(e);
+      if (e.type === 'conquered') out.conquered = true;
+    }
+    s = state;
+    if (s.phase === 'over') return out;
+    next = botAction(s, map);
+    if (next.type === 'occupy') { out.actions.push(next); return out; }
+  }
+  return out;
 }
 
 // ---- Avaliação --------------------------------------------------------------

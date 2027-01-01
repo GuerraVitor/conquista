@@ -29,6 +29,8 @@ Os passos vêm sempre nessa ordem; o que não tiver nada a fazer é pulado.
 
 **A distância**: em **Com amigos**, crie uma sala e mande o link. Quem criou precisa manter o jogo aberto. As mensagens passam cifradas por relés públicos de MQTT (`src/net/`), sem servidor próprio.
 
+**Vez dos bots**: cada combate aparece de uma vez, com destaque para os ataques a você. **Pular** vai direto à sua vez, e um resumo mostra o que mudou no mapa. A velocidade fica no menu de pausa.
+
 **Globo**: ao afastar bastante o zoom, o mapa vira uma esfera que gira (`src/map/Globe.ts`); ao aproximar, volta ao plano.
 
 **No celular**: arraste com um dedo e aproxime com dois. Segurar o dedo num território alheio mostra os detalhes. A partida fica salva no aparelho.

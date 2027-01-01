@@ -4,7 +4,7 @@
 // O mapa ocupa a tela toda. Por cima dele ficam só a barra de domínio (em
 // cima), a bola da vez e poucos botões (embaixo). Atacar e mover abrem um
 // painel na base da tela.
-import { autoTurn, botAction } from '../game/bot';
+import { autoTurn, botAction, planCombat, type Combat } from '../game/bot';
 import { applyAction, attackTargets, canFortify, dieSides, fortifyTargets, movableFrom, pendingBoosts, reinforcementsFor, specialsOf, territoriesOf } from '../game/engine';
 import { setBackInGame } from './back';
 import { canFullscreen, isFullscreen, toggleFullscreen } from './fullscreen';
@@ -12,7 +12,7 @@ import { conquestOdds } from '../game/odds';
 import { describeObjective, objectiveProgress } from '../game/objectives';
 import { RULES } from '../game/rules';
 import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState, type SpecialKind } from '../game/types';
-import { conquestEffects, lostSince } from '../game/preview';
+import { conquestEffects, lostSince, recapSince } from '../game/preview';
 import { botVote, MAX_VOTES, shareByVotes } from '../game/votes';
 import type { MapConfig } from '../map/generate';
 import { groupColor, type MapView } from '../map/MapView';
@@ -34,8 +34,10 @@ const OVERLAY_KEY = 'conquista.bonusOverlay';
 
 /** Pausa (ms) antes de cada tipo de ação dos bots, para dar para acompanhar. */
 const BOT_DELAY: Record<Action['type'], number> = {
-  place: 450, attack: 420, occupy: 300, endAttack: 200, fortify: 300, endTurn: 400, boost: 450,
+  place: 300, attack: 260, occupy: 260, endAttack: 60, fortify: 260, endTurn: 200, boost: 260,
 };
+/** Pausa a mais depois de um combate contra alguém deste aparelho, para ler o resultado. */
+const READ_DEFENSE_MS = 250;
 /** Normal: dá para acompanhar, com os dados quando atacam você. Rápida: só os ataques no mapa. Turbo: vai direto à sua vez. */
 const BOT_SPEEDS = [
   { label: 'Normal', times: 1 },
@@ -49,7 +51,7 @@ const BOOST_SECONDS = 30;
 /** Folga para a jogada final de outro aparelho chegar. */
 const OVERDUE_SECONDS = 5;
 /** Tempo da bola no centro, anunciando a vez, antes de um bot começar. */
-const BOT_ANNOUNCE_MS = 850;
+const BOT_ANNOUNCE_MS = 500;
 
 /** Partida salva: a configuração do mapa (para gerá-lo de novo) e o estado. */
 export interface SavedGame {
@@ -104,6 +106,14 @@ export class GameScreen {
   /** "Atacar" em andamento, uma rolagem por vez. */
   /** Atacando até o fim. */
   private blitzing = false;
+  /** Várias jogadas de uma vez: só a última desenha a tela. */
+  private quiet = false;
+  /** Pausa a mais antes da próxima jogada do bot. */
+  private botRest = 0;
+  /** O resumo do que mudou está aberto. */
+  private recap = false;
+  /** Rolagens do combate em andamento que chegam de outro aparelho. */
+  private incoming: Battle[] = [];
   /** Dados rolando: a jogada só vale quando eles param. */
   private rolling = false;
   private dice = new DiceRoller();
@@ -235,7 +245,7 @@ export class GameScreen {
   /** Mede as barras e mostra o mapa no espaço que sobra. */
   private applyInsets() {
     const low = matchMedia('(orientation: landscape) and (max-height: 520px)').matches;
-    const panel = $('panel');
+    const panel = this.recap ? $('recap') : $('panel');
     const open = !panel.hidden;
     // offsetTop/Left ignoram a animação de abertura do painel.
     const p = { top: panel.offsetTop, left: panel.offsetLeft };
@@ -276,6 +286,7 @@ export class GameScreen {
   handleClick(t: number, shift: boolean, x = 0, y = 0) {
     const s = this.state;
     if (!$('modal').hidden || this.busy) return;
+    this.closeRecap();
     // Fora da própria vez, tocar mostra as informações do território.
     if (this.vote?.voter != null) { this.castVote(this.vote.voter, t); return; }
     if (s.phase === 'over' || this.watching()) { this.showInfo(t, x, y); return; }
@@ -328,11 +339,13 @@ export class GameScreen {
   }
 
   handleBackground() {
+    this.closeRecap();
     if (this.selected !== null && !this.busy) this.select(null);
   }
 
   /** Segurar o dedo: posiciona várias tropas num território seu, ou mostra os detalhes. */
   handleLongPress(t: number, x: number, y: number) {
+    this.closeRecap();
     const s = this.state;
     if (s.phase !== 'reinforce' || this.watching() || this.vote?.voter != null || s.owner[t] !== s.current || !$('modal').hidden) { this.showInfo(t, x, y); return; }
     let k = 0;
@@ -412,6 +425,7 @@ export class GameScreen {
   private handleBack() {
     const zoomMenu = $('zoom').querySelector<HTMLElement>('#z-menu');
     if (this.sheet) this.openSheet(null);
+    else if (this.recap) this.closeRecap();
     else if (zoomMenu && !zoomMenu.hidden) $('z-now').click();
     else if (this.blitzing) { this.stopBlitz(); this.renderHud(); }
     else if (this.rolling) return;
@@ -430,7 +444,7 @@ export class GameScreen {
     if (key === 'b') this.toggleOverlay();
     if ((key === 'arrowleft' || key === 'arrowright') && !(e.target instanceof HTMLInputElement)) this.changeMove(this.moveCount + (key === 'arrowright' ? 1 : -1));
     // Num botão com foco, o próprio navegador já trata o Enter.
-    if (key === 'enter' && !(e.target instanceof HTMLButtonElement)) document.querySelector<HTMLButtonElement>('#panel:not([hidden]) .big.main, #actions .big')?.click();
+    if (key === 'enter' && !(e.target instanceof HTMLButtonElement)) document.querySelector<HTMLButtonElement>('#recap:not([hidden]) .big, #panel:not([hidden]) .big.main, #actions .big')?.click();
     if (key === 'z' && this.undo.length) this.undoPlace();
     if (key === 'home') { this.applyInsets(); this.view.fitToScreen(); }
   };
@@ -447,7 +461,12 @@ export class GameScreen {
       if (action.type !== 'place') this.undo = [];
       const battle = events.find((e) => e.type === 'battle');
       // De outro aparelho a jogada já chega valendo: os dados rolam por cima.
-      if (remote && battle && this.watching() && this.humans().some((p) => p.id === battle.defender)) void this.showDefense(battle);
+      if (remote && battle && this.watching() && this.humans().some((p) => p.id === battle.defender)) {
+        const last = this.incoming[this.incoming.length - 1];
+        if (last?.from !== battle.from || last.to !== battle.to || before.owner[battle.to] !== last.defender) this.incoming = [];
+        this.incoming.push(battle);
+        void this.showDefense(this.incoming, events.some((e) => e.type === 'conquered'));
+      }
       this.save();
       this.turnLog.record(action, events);
       this.handleEvents(events);
@@ -475,7 +494,7 @@ export class GameScreen {
 
   private save() {
     // O convidado não guarda a partida: ela é de quem criou a sala.
-    if (!this.leads()) return;
+    if (this.quiet || !this.leads()) return;
     if (this.state.phase === 'over') clearSave();
     else localStorage.setItem(SAVE_KEY, JSON.stringify({ config: this.config, state: this.state, turnSeconds: this.turnSeconds, ...(this.net ? { room: { code: this.net.code, seats: this.net.seats } } : {}) } satisfies SavedGame));
   }
@@ -549,17 +568,23 @@ export class GameScreen {
   }
 
   /** Alguém atacou um território seu: mostra os dados num cartão. */
-  private async showDefense(b: Battle): Promise<boolean> {
+  private async showDefense(battles: Battle[], conquered: boolean): Promise<boolean> {
+    // Rola a última, e o resultado soma o combate todo.
+    const b = battles[battles.length - 1];
+    const atkLoss = battles.reduce((n, x) => n + x.atkLoss, 0), defLoss = battles.reduce((n, x) => n + x.defLoss, 0);
     const el = $('defense'), s = this.state;
     const names: [string, string] = [esc(s.players[b.attacker].name), this.humans().length === 1 ? 'Você' : esc(s.players[b.defender].name)];
-    const fill = (labels: [string, string]) => {
-      el.innerHTML = `<p class="defense-title"><b>${names[0]}</b> ataca <b>${this.terr(b.to)}</b></p>${diceHtml(labels)}`;
+    const fill = (labels: [string, string], title = `<b>${names[0]}</b> ataca <b>${this.terr(b.to)}</b>`) => {
+      el.innerHTML = `<p class="defense-title">${title}</p>${diceHtml(labels)}`;
       el.querySelectorAll('.dice p').forEach((p, i) => p.append(this.defenseDice.canvases[i]));
     };
     clearTimeout(this.defenseTimer);
     fill(names);
     el.hidden = false;
-    const done = await this.defenseDice.roll(this.sides(b), () => fill([`${names[0]} ${lossText(b.atkLoss)}`, `${names[1]} ${lossText(b.defLoss)}`]));
+    const done = await this.defenseDice.roll(this.sides(b), () => fill(
+      [`${names[0]} ${lossText(atkLoss)}`, `${names[1]} ${lossText(defLoss)}`],
+      conquered ? `<b>${names[0]}</b> tomou <b>${this.terr(b.to)}</b>` : `<b>${names[1]}</b> segurou <b>${this.terr(b.to)}</b>`,
+    ));
     if (this.destroyed || !done) return false;
     this.defenseTimer = window.setTimeout(() => { el.hidden = true; }, 1300);
     return true;
@@ -583,8 +608,9 @@ export class GameScreen {
   private scheduleBot() {
     if (this.destroyed || this.botTimer || this.defending || this.state.phase === 'over' || !this.isBotTurn() || !this.leads()) return;
     const next = botAction(this.state, this.gm);
-    const delay = (BOT_DELAY[next.type] + (this.starting ? BOT_ANNOUNCE_MS : 0)) / BOT_SPEEDS[this.speed].times;
+    const delay = (BOT_DELAY[next.type] + this.botRest + (this.starting ? BOT_ANNOUNCE_MS : 0)) / BOT_SPEEDS[this.speed].times;
     this.starting = false;
+    this.botRest = 0;
     this.botTimer = window.setTimeout(() => {
       this.botTimer = 0;
       if (this.destroyed) return;
@@ -592,23 +618,99 @@ export class GameScreen {
       if (!$('modal').hidden && !this.net) { this.botTimer = window.setTimeout(() => { this.botTimer = 0; this.scheduleBot(); }, 300); return; }
       // Uma pessoa pode ter assumido o lugar do bot nesse meio tempo.
       if (this.isBotTurn() && this.state.phase !== 'over') {
-        const action = botAction(this.state, this.gm);
-        const battle = action.type === 'attack' && this.attacksMe(action.to) && this.speed === 0 ? this.foresee(action) : null;
-        if (battle) {
+        const combat = planCombat(this.state, this.gm);
+        if (combat && this.attacksMe(combat.to) && this.speed === 0) {
           const before = this.state;
           this.defending = true;
-          void this.showDefense(battle).then((done) => {
+          this.view.showAttack(combat.from, combat.to);
+          void this.showDefense(combat.battles, combat.conquered).then((done) => {
             this.defending = false;
             if (this.destroyed) return;
-            if (done && this.state === before) this.dispatch(action);
+            if (done && this.state === before) { this.playCombat(combat); this.botRest = READ_DEFENSE_MS; }
             this.scheduleBot();
           });
           return;
         }
-        this.dispatch(action);
+        if (combat) this.playCombat(combat);
+        else this.dispatch(botAction(this.state, this.gm));
       }
       this.scheduleBot();
     }, delay);
+  }
+
+  /** Aplica um combate inteiro e mostra só o resultado. */
+  private playCombat(c: Combat) {
+    const s = this.state, won = c.conquered ? conquestEffects(s, this.gm, c.to) : null;
+    const attacker = s.players[s.current], defender = s.owner[c.to];
+    c.actions.forEach((a, i) => { this.quiet = i < c.actions.length - 1; this.dispatch(a); });
+    this.quiet = false;
+    if (this.destroyed || this.state.phase === 'over') return;
+    this.view.showAttack(c.from, c.to);
+    this.view.pulse(c.to);
+    if (!c.conquered) {
+      this.feed = `Atacou <b>${this.terr(c.to)}</b>, sem conquistar`;
+      this.renderHud();
+    }
+    if (won?.closes) this.flash(`${attacker.name} fechou ${won.closes.name}: +${won.closes.bonus} por vez.`);
+    else if (won?.breaks && this.humans().some((p) => p.id === defender)) this.flash(`Você perdeu o bônus de ${won.breaks.name}.`);
+  }
+
+  /** Pular só faz sentido sozinho, com a própria vez ainda por vir. */
+  private canSkip() {
+    return !this.net && this.humans().some((p) => p.alive);
+  }
+
+  /** Joga tudo até a vez de alguém deste aparelho, sem mostrar cada lance. */
+  private skipBots() {
+    if (!this.canSkip() || !this.isBotTurn()) return;
+    clearTimeout(this.botTimer);
+    this.botTimer = 0;
+    this.hideDefense();
+    this.quiet = true;
+    while (this.isBotTurn() && this.state.phase !== 'over' && $('modal').hidden && this.canSkip()) {
+      if (!this.dispatch(botAction(this.state, this.gm))) break;
+    }
+    this.quiet = false;
+    this.save();
+    this.render();
+    this.scheduleBot();
+  }
+
+  // ---- Resumo do que mudou ------------------------------------------------------
+
+  /** No começo da própria vez, mostra o que aconteceu desde a última. Falso se nada mudou. */
+  private openRecap(): boolean {
+    const s = this.state, before = this.lastSeen.get(s.current);
+    if (!before) return false;
+    const { changes, closed } = recapSince(before, s.owner, this.gm, s.current);
+    if (!changes.length) return false;
+    const who = (p: number) => `${symbolSvg(p, hex(s.players[p].color))}`;
+    const lost = changes.filter((c) => c.mine).length;
+    const el = $('recap');
+    el.innerHTML = `
+      <h2>Enquanto você esperava</h2>
+      <p>${changes.length === 1 ? '1 território mudou' : `${changes.length} territórios mudaram`} de dono${lost ? `, ${lost === 1 ? '1 era seu' : `${lost} eram seus`}` : ''}</p>
+      <ul>${closed.map((c) => `<li><div>${who(c.player)}<span>${esc(s.players[c.player].name)} fechou <b>${esc(c.name)}</b></span><em>+${c.bonus} por vez</em></div></li>`).join('')}
+        ${changes.map((c) => `<li><button data-t="${c.territory}">${who(c.by)}<span>${esc(s.players[c.by].name)} tomou <b>${this.terr(c.territory)}</b></span>${c.mine ? '<em>era seu</em>' : ''}</button></li>`).join('')}</ul>
+      <button class="big">Distribuir ${armiesText(s.reinforcements)}${icon('next')}</button>`;
+    el.querySelectorAll<HTMLButtonElement>('[data-t]').forEach((b) => {
+      b.onclick = () => { const t = Number(b.dataset.t); this.view.reveal([t]); this.view.pulse(t); };
+    });
+    el.querySelector<HTMLButtonElement>('.big')!.onclick = () => this.closeRecap();
+    el.hidden = false;
+    this.recap = true;
+    document.body.classList.add('panel-open');
+    this.applyInsets();
+    return true;
+  }
+
+  private closeRecap() {
+    if (!this.recap) return;
+    this.recap = false;
+    $('recap').hidden = true;
+    document.body.classList.toggle('panel-open', !$('panel').hidden);
+    this.applyInsets();
+    this.view.restore();
   }
 
   private handleEvents(events: GameEvent[]) {
@@ -621,6 +723,7 @@ export class GameScreen {
         case 'battle':
           this.lastBattle = e;
           this.feed = `Atacou <b>${this.terr(e.to)}</b> a partir de ${this.terr(e.from)}`;
+          if (this.quiet) break;
           this.view.pulse(e.to);
           if (this.watching()) this.view.showAttack(e.from, e.to);
           else if (e.defLoss) this.floatText(e.to, `−${e.defLoss}`);
@@ -635,10 +738,12 @@ export class GameScreen {
           break;
         case 'boosted':
           this.feed = `${e.kind === 'atk' ? 'Ataque' : 'Defesa'} d${dieSides(e.level)} em <b>${this.terr(e.territory)}</b>`;
+          if (this.quiet) break;
           this.view.pulse(e.territory);
           this.floatText(e.territory, `d${dieSides(e.level)}`);
           break;
         case 'turnStarted':
+          this.closeRecap();
           this.vote = null;
           this.view.setVotes(new Map());
           this.running = false;
@@ -664,7 +769,7 @@ export class GameScreen {
     this.running = true;
     this.showBanner();
     this.ball.time(this.left, false);
-    if (this.speed === 0 || !this.watching()) this.ball.announce();
+    if (!this.quiet && (this.speed === 0 || !this.watching())) this.ball.announce();
   }
 
   private tickClock() {
@@ -1059,6 +1164,7 @@ export class GameScreen {
   // ---- Desenho --------------------------------------------------------------
 
   private render() {
+    if (this.quiet) return;
     const s = this.state;
     for (let t = 0; t < this.gm.territoryCount; t++) {
       this.view.setOwner(t, s.players[s.owner[t]].color, s.owner[t]);
@@ -1193,11 +1299,12 @@ export class GameScreen {
     const s = this.state;
     const phase = s.phase === 'occupy' ? 'attack' : s.phase;
     const key = `${s.round}/${s.current}/${phase}`;
-    if (this.announced === key || this.destroyed) return;
+    if (this.announced === key || this.destroyed || this.quiet) return;
     if (this.watching() || s.phase === 'over') { this.announced = key; $('banner').hidden = true; return; }
     // Espera o jogador fechar o aviso aberto (passar o aparelho, primeira partida).
     if (!$('modal').hidden) return;
     this.announced = key;
+    if (phase === 'reinforce' && this.openRecap()) { $('banner').hidden = true; return; }
     const texts: Record<string, [string, string]> = {
       reinforce: [`Você ganhou ${armiesText(s.reinforcements)}`, 'Toque nos seus territórios para distribuir'],
       attack: ['Agora ataque!', 'Toque num território seu e depois num vizinho inimigo'],
@@ -1206,12 +1313,8 @@ export class GameScreen {
     };
     const [title, hint] = texts[phase];
     const el = $('banner');
-    const lost = phase === 'reinforce' ? this.lost() : [];
-    const names = lost.slice(0, 2).map((t) => `<b>${this.terr(t)}</b>`);
-    const more = lost.length - names.length;
-    el.innerHTML = `<b>${title}</b><span>${hint}</span>${lost.length ? `<span class="lost-note">Você perdeu ${names.join(more ? ', ' : ' e ')}${more ? ` e mais ${more}` : ''}</span>` : ''}`;
-    // Com mais para ler, fica mais tempo.
-    const ms = lost.length ? 4400 : 2600;
+    el.innerHTML = `<b>${title}</b><span>${hint}</span>`;
+    const ms = 2600;
     el.style.animationDuration = `${ms}ms`;
     el.hidden = true;
     // Reinicia a animação.
@@ -1223,7 +1326,7 @@ export class GameScreen {
 
   /** Tudo o que muda com a fase e a seleção: bola, legenda, botões e painel. */
   private renderHud() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.quiet) return;
     const s = this.state;
     const p = s.players[s.current];
     const bot = this.watching();
@@ -1269,6 +1372,7 @@ export class GameScreen {
     });
     on(actions, '#d-end-turn', () => this.nextStep());
     actions.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) => { b.onclick = () => { this.setSpeed(Number(b.dataset.speed)); this.renderHud(); }; });
+    on(actions, '#d-skip', () => this.skipBots());
     on(actions, '#d-new', () => this.leave());
     this.renderPanel();
   }
@@ -1284,6 +1388,7 @@ export class GameScreen {
     if (s.phase === 'over') return { caption: `${esc(s.players[s.winner!].name)} venceu a partida`, main: big('d-new', `${icon('play')}Nova partida`) };
     if (this.vote?.voter != null) return { caption: `${this.net ? 'Votação!' : `<b>${esc(s.players[this.vote.voter].name)}</b>:`} Escolha até ${MAX_VOTES} territórios de ${esc(s.players[s.current].name)}`, main: '' };
     if (this.watching() && (!this.isBotTurn() || !this.leads())) return { caption: this.feed || `Vez de ${esc(s.players[s.current].name)}`, main: '' };
+    if (this.watching() && this.canSkip()) return { caption: this.feed, main: big('d-skip', `Pular${icon('fast')}`) };
     if (this.watching()) return { caption: this.feed, main: `<div class="speed" role="group" aria-label="Velocidade dos bots"><span>Bots</span><div class="segmented">${BOT_SPEEDS.map(({ label }, i) => `<button data-speed="${i}" class="${this.speed === i ? 'on' : ''}" aria-pressed="${this.speed === i}">${label}</button>`).join('')}</div></div>` };
     if (this.vote) return { caption: 'Votação aberta! Posicione já as suas tropas', main: '' };
     // O botão diz qual é o próximo passo.
@@ -1313,7 +1418,7 @@ export class GameScreen {
     const kind = !mine || from === null || to === null ? '' : s.phase === 'attack' ? 'battle' : s.phase === 'occupy' ? 'occupy' : s.phase === 'fortify' ? 'move' : '';
     const wasOpen = !el.hidden;
     el.hidden = kind === '';
-    document.body.classList.toggle('panel-open', kind !== '');
+    document.body.classList.toggle('panel-open', kind !== '' || this.recap);
     if (!kind) { if (wasOpen) { this.applyInsets(); this.view.restore(); } return; }
     // Só anima quando abre, não a cada rolagem.
     el.classList.toggle('enter', !wasOpen);
@@ -1520,7 +1625,7 @@ export class GameScreen {
     this.destroyed = true;
     document.body.classList.remove('playing');
     document.body.classList.remove('panel-open', 'bonus-on');
-    for (const id of ['tooltip', 'toast', 'sheet', 'sheet-back', 'panel', 'bonus-toggle', 'zoom', 'legend', 'net', 'status', 'banner']) $(id).hidden = true;
+    for (const id of ['tooltip', 'toast', 'sheet', 'sheet-back', 'panel', 'bonus-toggle', 'zoom', 'legend', 'net', 'status', 'banner', 'recap']) $(id).hidden = true;
     this.net?.close();
     this.ball.destroy();
     this.stopBlitz(true);

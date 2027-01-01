@@ -30,3 +30,21 @@ export function conquestEffects(s: GameState, map: GameMap, t: number): Conquest
 export function lostSince(before: number[], now: number[], player: number): number[] {
   return before.flatMap((o, t) => (o === player && now[t] !== player ? [t] : []));
 }
+
+export interface Recap {
+  /** Territórios que mudaram de dono, os perdidos primeiro. */
+  changes: { territory: number; by: number; mine: boolean }[];
+  /** Continentes que um adversário fechou nesse tempo. */
+  closed: { player: number; name: string; bonus: number }[];
+}
+
+/** O que mudou no mapa desde a última vez de `player`. */
+export function recapSince(before: number[], now: number[], map: GameMap, player: number): Recap {
+  const changes = now.flatMap((by, territory) => (by !== before[territory] ? [{ territory, by, mine: before[territory] === player }] : []));
+  const closed = map.groups.flatMap((g) => {
+    const o = now[g.territories[0]];
+    const whole = (own: number[]) => g.territories.every((t) => own[t] === o);
+    return o !== player && whole(now) && !whole(before) ? [{ player: o, name: g.name, bonus: g.bonus }] : [];
+  });
+  return { changes: changes.sort((a, b) => Number(b.mine) - Number(a.mine)), closed };
+}
