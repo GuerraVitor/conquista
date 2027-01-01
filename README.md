@@ -33,7 +33,7 @@ Os passos vêm sempre nessa ordem; o que não tiver nada a fazer é pulado.
 
 **Globo**: ao afastar bastante o zoom, o mapa vira uma esfera que gira (`src/map/Globe.ts`); ao aproximar, volta ao plano.
 
-**No celular**: arraste com um dedo e aproxime com dois. Segurar o dedo num território alheio mostra os detalhes. A partida fica salva no aparelho.
+**No celular em pé**: uma barra só, embaixo, reúne o passo da vez, o tempo e os botões; o resto da tela é mapa. O botão de mapa, no alto, alterna entre o mapa inteiro e a sua frente de batalha. Arraste com um dedo e aproxime com dois. Segurar o dedo num território alheio mostra os detalhes. A partida fica salva no aparelho.
 
 **No computador**: <kbd>Enter</kbd> aciona o botão principal, <kbd>Esc</kbd> desfaz a seleção, <kbd>Z</kbd> desfaz o reforço, <kbd>B</kbd> mostra os bônus, <kbd>Home</kbd> volta ao mapa inteiro. <kbd>Shift</kbd>+clique posiciona tudo ou ataca até conquistar.
 

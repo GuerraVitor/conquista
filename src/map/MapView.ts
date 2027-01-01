@@ -538,6 +538,8 @@ export class MapView {
 
   // ---- Destaques -----------------------------------------------------------------
 
+  get targets() { return this.highlight.targets; }
+
   setHighlight(h: Highlight) {
     this.highlight = h;
     this.drawHighlight();
@@ -1049,10 +1051,67 @@ export class MapView {
     this.glide({ ...to, s }, (end) => { this.beforeReveal = { from: this.beforeReveal?.from ?? from, to: end }; });
   }
 
+  /** Posição da câmera com um ponto do mapa no centro da área livre. */
+  private centered(x: number, y: number, s: number): Camera {
+    const f = this.freeArea();
+    return { x: f.x + f.w / 2 - x * s, y: f.y + f.h / 2 - y * s, s };
+  }
+
+  /** O mapa inteiro já está à vista. */
+  get whole() { return !this.round && this.world.scale.x <= this.fitScale * 1.05; }
+
+  /** Desliza até o mapa inteiro. */
+  showWhole() {
+    if (!this.map || this.morphing) return;
+    if (this.round) { this.fitToScreen(); return; }
+    const [x0, y0, x1, y1] = this.bounds(), f = this.freeArea();
+    this.fitScale = Math.min(f.w / (x1 - x0), f.h / (y1 - y0)) * 0.97;
+    this.beforeReveal = null;
+    this.glide(this.centered((x0 + x1) / 2, (y0 + y1) / 2, this.fitScale));
+  }
+
+  /** Desliza até onde há mais territórios de `ids`, sem mexer se a maioria já aparece. */
+  showMost(ids: number[], force = false) {
+    if (!this.map || !ids.length || this.morphing) return;
+    if (this.round) { if (force) this.fitForPlay(ids); return; }
+    const f = this.freeArea(), s = this.baseScale();
+    const seen = ids.filter((id) => { const [x, y] = this.territoryScreenPos(id); return x > f.x && x < f.x + f.w && y > f.y && y < f.y + f.h; });
+    if (!force && seen.length >= ids.length * 0.6) return;
+    const xs = ids.map((id) => this.map!.territories[id].label[0]), reach = f.w / s / 2;
+    const best = xs.map((x) => xs.filter((o) => Math.abs(o - x) < reach)).reduce((a, b) => (b.length > a.length ? b : a));
+    const [, y0, , y1] = this.bounds();
+    this.beforeReveal = null;
+    this.glide(this.centered(best.reduce((a, x) => a + x, 0) / best.length, (y0 + y1) / 2, s));
+  }
+
+  /** Aproxima até os marcadores de `ids` ficarem a pelo menos `gap` px um do outro, se todos couberem. */
+  approach(ids: number[], gap: number) {
+    if (this.morphing || this.round || ids.length < 2) return;
+    const at = ids.map((id) => this.map!.territories[id].label), from = this.camera(), f = this.freeArea(), pad = 40;
+    const near = Math.min(...at.flatMap(([x, y], i) => at.slice(i + 1).map(([u, v]) => Math.hypot(x - u, y - v))));
+    const xs = at.map((p) => p[0]), ys = at.map((p) => p[1]);
+    const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+    if (x1 - x0 > this.map!.width / 2) return;
+    const fit = Math.min((f.w - pad * 2) / Math.max(1, x1 - x0), (f.h - pad * 2) / Math.max(1, y1 - y0), this.baseScale() * MAX_ZOOM);
+    const s = Math.max(this.fitScale, Math.min(Math.max(from.s, gap / near), fit));
+    const seen = ids.every((id) => { const [x, y] = this.territoryScreenPos(id); return x > f.x + 20 && x < f.x + f.w - 20 && y > f.y + 20 && y < f.y + f.h - 20; });
+    if (seen && s <= from.s * 1.05) return;
+    const to = this.centered((x0 + x1) / 2, (y0 + y1) / 2, s), [, top, , bottom] = this.bounds();
+    // Perto da borda do mapa, não deixa metade da tela só com mar.
+    const low = f.y + f.h - 24 - bottom * s, high = f.y + 24 - top * s;
+    if (low <= high) to.y = clamp(to.y, low, high);
+    this.glide(to, (end) => { this.beforeReveal = { from: this.beforeReveal?.from ?? from, to: end }; });
+  }
+
+  /** A animação de câmera em andamento: uma nova cancela a anterior. */
+  private glideId = 0;
+
   /** Leva a câmera a uma posição com uma animação curta. */
   private glide(to: Camera, done?: (end: Camera) => void) {
+    const turn = ++this.glideId;
     const from = { x: this.world.x, y: this.world.y, s: this.world.scale.x };
     this.animate(240, (k) => {
+      if (turn !== this.glideId) return;
       const e = 1 - (1 - k) ** 3;
       this.world.scale.set(from.s + (to.s - from.s) * e);
       this.world.position.set(from.x + (to.x - from.x) * e, from.y + (to.y - from.y) * e);
@@ -1105,6 +1164,15 @@ export class MapView {
     return nearD <= slop ? near : null;
   }
 
+  /** Com um território escolhido, o dedo perto do marcador de um alvo vale para o alvo, e não para a peça vizinha. */
+  private preferTarget(id: number | null, x: number, y: number): number | null {
+    const { selected, targets } = this.highlight;
+    if (selected === null || id === selected || (id !== null && targets.includes(id))) return id;
+    const far = (t: number) => { const [a, b] = this.territoryScreenPos(t); return Math.hypot(a - x, b - y); };
+    const best = targets.reduce<number | null>((a, t) => (a === null || far(t) < far(a) ? t : a), null);
+    return best !== null && far(best) <= 34 && (id === null || far(best) < far(id)) ? best : id;
+  }
+
   private setupPointers() {
     const canvas = this.app.canvas;
     const pointers = new Map<number, { x: number; y: number }>();
@@ -1122,6 +1190,8 @@ export class MapView {
     canvas.addEventListener('pointerdown', (e) => {
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       const p = local(e);
+      // O dedo interrompe a câmera automática.
+      this.glideId++;
       if (pointers.size === 0) { moved = 0; consumed = false; } else consumed = true;
       this.goal = null;
       pointers.set(e.pointerId, p);
@@ -1178,7 +1248,8 @@ export class MapView {
       if (consumed) { this.queueLayout(); return; }
       if (cancelled || !this.interactive) return;
       const p = local(e);
-      const id = this.hitTest(p.x, p.y, e.pointerType === 'mouse' ? MOUSE_SLOP : TOUCH_SLOP);
+      const mouse = e.pointerType === 'mouse', hit = this.hitTest(p.x, p.y, mouse ? MOUSE_SLOP : TOUCH_SLOP);
+      const id = mouse ? hit : this.preferTarget(hit, p.x, p.y);
       if (id === null) this.events.onBackgroundClick?.();
       else this.events.onTerritoryClick?.(id, { shift: e.shiftKey }, e.clientX, e.clientY);
     };

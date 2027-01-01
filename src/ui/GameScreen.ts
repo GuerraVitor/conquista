@@ -25,7 +25,7 @@ import { diceHtml, DiceRoller, type Side } from './DiceRoller';
 import { introSeen, showGuide, showIntro } from './guide';
 import { icon, type IconName } from './icons';
 import { symbolSvg } from './symbols';
-import { TurnBall } from './TurnBall';
+import { ALERT_SECONDS, clock, TurnBall } from './TurnBall';
 import { TurnLog } from './TurnLog';
 
 const SAVE_KEY = 'conquista.save.v4';
@@ -77,6 +77,13 @@ export function loadSave(): SavedGame | null {
 export function clearSave() {
   localStorage.removeItem(SAVE_KEY);
 }
+
+/** Celular em pé: os controles ficam numa barra só, embaixo. Igual ao style.css. */
+const DOCK = matchMedia('(max-width: 759px) and (orientation: portrait)');
+/** Distância entre alvos para o dedo não errar. */
+const TOUCH_GAP = 48;
+/** Espaço dos dados, que no celular flutuam acima do painel de combate. */
+const DICE_ROOM = 104;
 
 type Sheet = 'players' | 'log' | 'objective';
 
@@ -249,8 +256,14 @@ export class GameScreen {
     const open = !panel.hidden;
     // offsetTop/Left ignoram a animação de abertura do painel.
     const p = { top: panel.offsetTop, left: panel.offsetLeft };
-    const wide = window.innerWidth >= 760;
     const actions = $('actions').getBoundingClientRect();
+    document.body.style.setProperty('--dock', `${$('actions').offsetHeight}px`);
+    if (DOCK.matches) {
+      const dice = !this.recap && open && this.state.phase === 'attack' ? DICE_ROOM : 0;
+      this.view.setInsets({ top: $('topbar').getBoundingClientRect().bottom + 6, left: 6, right: 6, bottom: window.innerHeight - (open ? p.top - dice : actions.top) + 6 });
+      return;
+    }
+    const wide = window.innerWidth >= 760;
     // Mesmos limites do style.css: em coluna no computador, a legenda não gasta altura.
     const desk = window.innerHeight >= 660;
     const legend = low || !wide || (desk && window.innerWidth >= 1140) ? 8 : desk && window.innerWidth >= 900 ? 76 : 62;
@@ -263,6 +276,21 @@ export class GameScreen {
       bottom: low ? 8 : window.innerHeight - (open ? p.top : $('caption').getBoundingClientRect().top) + 6,
     });
     this.ball.setLift(open && !low ? window.innerHeight - p.top : 0);
+  }
+
+  /** Territórios seus que fazem fronteira com inimigos. */
+  private front(player: number) {
+    const s = this.state;
+    const mine = territoriesOf(s, player), edge = mine.filter((t) => this.gm.adjacency[t].some((n) => s.owner[n] !== player));
+    return edge.length ? edge : mine;
+  }
+
+  /** Alterna entre o mapa inteiro e perto da frente de batalha. */
+  private toggleFrame() {
+    this.applyInsets();
+    if (!this.view.whole) { this.view.showWhole(); return; }
+    const me = this.humans().find((p) => p.alive) ?? this.state.players[this.state.current];
+    this.view.showMost(this.front(me.id), true);
   }
 
   private frameMap() {
@@ -622,6 +650,7 @@ export class GameScreen {
         if (combat && this.attacksMe(combat.to) && this.speed === 0) {
           const before = this.state;
           this.defending = true;
+          if (DOCK.matches) this.view.reveal([combat.from, combat.to]);
           this.view.showAttack(combat.from, combat.to);
           void this.showDefense(combat.battles, combat.conquered).then((done) => {
             this.defending = false;
@@ -772,6 +801,17 @@ export class GameScreen {
     if (!this.quiet && (this.speed === 0 || !this.watching())) this.ball.announce();
   }
 
+  /** O tempo da vez na barra do celular. */
+  private dockTime() {
+    const line = document.getElementById('dock-time');
+    if (!line) return;
+    line.style.transform = `scaleX(${this.left / this.turnSeconds})`;
+    const hurry = !this.watching() && this.left > 0 && this.left <= ALERT_SECONDS;
+    $('dock').classList.toggle('hurry', hurry);
+    const text = clock(this.left), el = $('dock-clock');
+    if (el.textContent !== text) el.textContent = text;
+  }
+
   private tickClock() {
     const now = performance.now();
     // Com o app em segundo plano o navegador para de chamar: o relógio também para.
@@ -780,6 +820,7 @@ export class GameScreen {
     if (!this.running || this.paused || this.state.phase === 'over') return;
     this.left = Math.max(0, this.left - dt);
     this.ball.time(this.left, !this.watching());
+    this.dockTime();
     if (this.left > 0) {
       this.overdue = 0;
       if (this.left <= FINAL_SECONDS && !this.isBotTurn()) this.finalSeconds();
@@ -952,12 +993,14 @@ export class GameScreen {
   }
 
   private select(t: number | null, target: number | null = null) {
+    const before = this.selected;
     this.selected = t;
     this.target = target;
     this.renderHud();
     this.renderNumbers();
     this.renderHighlight();
     if (t !== null && target !== null) this.view.reveal([t, target]);
+    else if (t !== null && t !== before && DOCK.matches) this.view.approach([t, ...this.view.targets], TOUCH_GAP);
   }
 
   /** Desfaz a seleção que deixou de valer depois de uma ação. */
@@ -1083,6 +1126,7 @@ export class GameScreen {
     localStorage.setItem(OVERLAY_KEY, this.overlay ? '1' : '0');
     this.view.setBonusOverlay(this.overlay);
     this.renderToggle();
+    this.renderHud();
   }
 
   /** Controle de zoom: menos, percentual (abre as opções prontas) e mais. */
@@ -1245,7 +1289,9 @@ export class GameScreen {
     const bar = $('topbar');
     bar.innerHTML = `<button id="menu" class="round small" aria-label="Pausa">${icon('pause')}</button>
       <button id="strip" aria-label="Ver jogadores">${parts.map(({ p, n }) => `<span class="${p.id === s.current ? 'now' : ''}" style="flex-grow:${n};background:${hex(p.color)}">${n}</span>`).join('')}</button>
-      <button id="help" class="round small" aria-label="Regras">${icon('help')}</button>`;
+      <button id="help" class="round small" aria-label="Regras">${icon('help')}</button>
+      <button id="frame" class="round small" aria-label="Mapa inteiro ou perto">${icon('map')}</button>`;
+    bar.querySelector<HTMLButtonElement>('#frame')!.onclick = () => this.toggleFrame();
     bar.querySelector<HTMLButtonElement>('#help')!.onclick = () => this.openGuide();
     bar.querySelector<HTMLButtonElement>('#strip')!.onclick = () => this.openSheet(this.sheet === 'players' ? null : 'players');
     bar.querySelector<HTMLButtonElement>('#menu')!.onclick = () => this.openMenu();
@@ -1257,13 +1303,16 @@ export class GameScreen {
     showGuide(() => { this.paused = false; }, this.gm.groups);
   }
 
+  /** Título da barra do celular: o passo da vez, ou quem está jogando. */
+  private step = '';
+
   /** O que está acontecendo agora, para quem joga e para quem espera, e em que passo. */
   private renderStatus() {
     const s = this.state;
     const p = s.players[s.current];
     const el = $('status');
     el.hidden = false;
-    if (s.phase === 'over') { el.innerHTML = `<p>${symbolSvg(s.winner!, hex(s.players[s.winner!].color))}<b>${esc(s.players[s.winner!].name)}</b> venceu a partida</p>`; return; }
+    if (s.phase === 'over') { this.step = 'Fim da partida'; el.innerHTML = `<p>${symbolSvg(s.winner!, hex(s.players[s.winner!].color))}<b>${esc(s.players[s.winner!].name)}</b> venceu a partida</p>`; return; }
     const mine = !this.watching();
     const name = `<b>${mine && this.humans().length === 1 ? 'Sua vez' : esc(p.name)}</b>`;
     const text = this.vote && s.phase === 'reinforce'
@@ -1279,6 +1328,7 @@ export class GameScreen {
       ...(this.hasBoosts() || s.phase === 'boost' ? [['Dados', s.phase === 'boost'] as [string, boolean]] : []),
     ];
     const at = steps.findIndex(([, now]) => now);
+    this.step = this.vote && s.phase === 'reinforce' ? 'Votação' : mine ? `${at + 1}. ${steps[at]?.[0] ?? ''}` : esc(p.name);
     const html = `<p>${symbolSvg(p.id, hex(p.color))}<span>${text}</span></p>
       <ol>${steps.map(([label], i) => `<li class="${i === at ? 'now' : i < at ? 'done' : ''}"${i === at ? ' aria-current="step"' : ''}>${i + 1}. ${label}</li>`).join('')}</ol>`;
     if (el.innerHTML !== html) el.innerHTML = html;
@@ -1304,6 +1354,7 @@ export class GameScreen {
     // Espera o jogador fechar o aviso aberto (passar o aparelho, primeira partida).
     if (!$('modal').hidden) return;
     this.announced = key;
+    if (phase === 'reinforce' && DOCK.matches) { this.applyInsets(); this.view.showMost(this.front(s.current)); }
     if (phase === 'reinforce' && this.openRecap()) { $('banner').hidden = true; return; }
     const texts: Record<string, [string, string]> = {
       reinforce: [`Você ganhou ${armiesText(s.reinforcements)}`, 'Toque nos seus territórios para distribuir'],
@@ -1346,21 +1397,27 @@ export class GameScreen {
     const { caption, main } = this.hudContent();
     $('caption').innerHTML = caption;
     const canAct = !bot && s.phase !== 'over';
-    const small = (id: string, name: IconName, label: string, extra = '', disabled = false, on = false) =>
-      `<button id="${id}" class="labeled ${on ? 'on' : ''}" ${disabled ? 'disabled' : ''}><span class="round">${icon(name)}${extra}</span>${label}</button>`;
+    const small = (id: string, name: IconName, label: string, extra = '', disabled = false, on = false, kind = '') =>
+      `<button id="${id}" class="labeled ${kind} ${on ? 'on' : ''}" ${disabled ? 'disabled' : ''}><span class="round">${icon(name)}${extra}</span>${label}</button>`;
     const voters = this.vote && !this.net ? this.humans().filter((h) => h.alive && h.id !== s.current) : [];
     const boost = (kind: SpecialKind, name: IconName, label: string) =>
       small(`a-${kind}`, name, label, `<em>${s.boosts[kind]}</em>`, s.boosts[kind] === 0, this.currentBoost() === kind);
     const actions = $('actions');
-    actions.innerHTML = `<div class="small-actions">
+    // O quanto falta do objetivo, só quando a tela é de uma pessoa.
+    const goal = this.humans().length === 1 && this.objectiveOwner() !== null ? `<em class="dock-only">${Math.round(objectiveProgress(s, this.gm, this.objectiveOwner()!) * 100)}%</em>` : '';
+    const hint = s.phase === 'reinforce' && canAct && !this.vote ? `${s.reinforcements === 1 ? 'Falta' : 'Faltam'} <b>${armiesText(s.reinforcements)}</b>. ${caption}` : caption;
+    actions.innerHTML = `<div id="dock"><i id="dock-time"></i>${symbolSvg(p.id, hex(p.color))}<p><b>${this.step}</b><span>${hint}</span></p><span id="dock-clock" role="timer"></span></div>
+      <div class="small-actions">
+        ${s.phase !== 'over' && !voters.length ? small('a-bonus', this.overlay ? 'eye' : 'eyeClosed', 'Bônus', '', false, this.overlay, 'dock-only') : ''}
         ${voters.map((h) => `<button data-voter="${h.id}" class="labeled ${this.vote!.voter === h.id ? 'on' : ''}"><span class="round">${symbolSvg(h.id, hex(h.color))}<em>${(this.vote!.ballots.get(h.id) ?? []).length}</em></span>${esc(h.name)}</button>`).join('')}
         ${canAct && s.phase === 'boost' ? boost('atk', 'swords', 'Ataque') + boost('def', 'shield', 'Defesa') : ''}
         ${canAct && !voters.length && this.undo.length ? small('a-undo', 'undo', 'Desfazer') : ''}
         ${canAct && s.phase === 'reinforce' && !this.vote ? small('a-auto', 'layers', 'Automático') : ''}
         ${canAct && !this.busy && (s.phase === 'attack' || s.phase === 'fortify') && this.stepsLeft() ? small('a-pass', 'fast', 'Encerrar') : ''}
-        ${s.winMode === 'objective' && s.phase !== 'boost' && !voters.length ? small('a-objective', 'target', 'Objetivo', '', this.objectiveOwner() === null) : ''}
+        ${s.winMode === 'objective' && s.phase !== 'boost' && !voters.length ? small('a-objective', 'target', 'Objetivo', goal, this.objectiveOwner() === null) : ''}
       </div>${main}`;
     const on = (root: HTMLElement, id: string, fn: () => void) => root.querySelector<HTMLButtonElement>(id)?.addEventListener('click', fn);
+    on(actions, '#a-bonus', () => this.toggleOverlay());
     on(actions, '#a-auto', () => { const a = botAction(this.state, this.gm); if (a.type === 'place') this.placeTroops(a.territory, a.count); });
     on(actions, '#a-pass', () => this.finish('end'));
     on(actions, '#a-undo', () => this.undoPlace());
@@ -1374,6 +1431,8 @@ export class GameScreen {
     actions.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) => { b.onclick = () => { this.setSpeed(Number(b.dataset.speed)); this.renderHud(); }; });
     on(actions, '#d-skip', () => this.skipBots());
     on(actions, '#d-new', () => this.leave());
+    document.body.style.setProperty('--dock', `${actions.offsetHeight}px`);
+    this.dockTime();
     this.renderPanel();
   }
 
@@ -1431,6 +1490,7 @@ export class GameScreen {
       // Quantos dados cada lado joga na próxima rolagem.
       const nAtk = Math.min(RULES.maxAttackDice, s.armies[from!] - 1), nDef = Math.min(RULES.maxDefenseDice, s.armies[to!]);
       el.innerHTML = `
+        <div class="duel"><p><b>${this.terr(from!)}</b>${icon('next')}<b>${this.terr(to!)}</b><span>${armiesText(s.armies[from!])}${atkSides > 6 ? ` (d${atkSides})` : ''} contra ${s.armies[to!]}${defSides > 6 ? ` (d${defSides})` : ''}</span></p>${this.showOdds() ? `<strong>${this.odds(from!, to!)}%</strong>` : ''}</div>
         <div class="versus">${this.portrait(from!, atkSides)}<div class="odds">${middle}</div>${this.portrait(to!, defSides)}</div>
         ${this.effectsHtml(to!)}
         ${diceHtml([rolled ? lossText(rolled.atkLoss) : `Ataque: ${plural(nAtk, 'dado', 'dados')}`, rolled ? lossText(rolled.defLoss) : `Defesa: ${plural(nDef, 'dado', 'dados')}`])}
@@ -1439,6 +1499,7 @@ export class GameScreen {
           <button id="p-blitz" class="big danger" ${this.busy ? 'disabled' : ''}><span>${icon('warning')}Até o fim<small>arrisca ${armiesText(s.armies[from!] - 1)}</small></span></button>
           <button id="p-once" class="big main" ${this.busy ? 'disabled' : ''}><span>Rolar 1 vez<small>${nAtk} contra ${plural(nDef, 'dado', 'dados')}</small></span></button>
         </div>`;
+      el.querySelector('.dice')!.classList.toggle('rolled', this.rolling || rolled !== null);
       el.querySelectorAll('.dice p').forEach((p, i) => p.append(this.dice.canvases[i]));
       if (!this.rolling) {
         this.dice.show(rolled ? this.sides(rolled) : [[from!, nAtk, atkSides], [to!, nDef, defSides]].map(([t, n, sides]) => (

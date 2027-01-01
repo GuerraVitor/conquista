@@ -25,7 +25,7 @@ export function showGuide(onClose: () => void, groups: GuideGroup[] = []) {
   const m = showModal(`
     <h2>Como jogar</h2>
     <div class="guide">
-      ${part('A sua vez, passo a passo', `${STEPS}<p>Os passos vêm sempre nessa ordem, e não dá para voltar. O que não tiver nada a fazer é pulado.</p><p>A bola no canto mostra de quem é a vez e quanto tempo falta (até 3 minutos).</p>`, true)}
+      ${part('A sua vez, passo a passo', `${STEPS}<p>Os passos vêm sempre nessa ordem, e não dá para voltar. O que não tiver nada a fazer é pulado.</p><p>A bola no canto, ou a barra de baixo no celular, mostra de quem é a vez e quanto tempo falta (até 3 minutos).</p>`, true)}
       ${part('Como se ganha', '<p><b>Objetivo secreto:</b> cumpra o seu antes dos outros. Veja qual é no botão Objetivo.</p><p><b>Conquistar tudo:</b> domine o mapa inteiro.</p><p>O modo é escolhido em Opções, antes de começar.</p>')}
       ${part('Quantas tropas eu ganho?', `<p>No começo da sua vez: metade dos seus territórios, no mínimo ${RULES.minReinforcement}, mais o bônus de cada continente que for todo seu.</p><p>Na primeira rodada, quem joga antes ganha menos, para ser justo.</p>`)}
       ${part('Como funciona o ataque', `<p>Você precisa de 2 tropas ou mais no território. Uma sempre fica para trás.</p>

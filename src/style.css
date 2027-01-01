@@ -352,6 +352,62 @@ kbd { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 5px; backg
 .options-foot { padding: 12px 20px calc(16px + var(--sab)); }
 .options-foot .big { width: 100%; background: var(--gold); color: #4a3300; box-shadow: 0 5px 0 #b98508; }
 
+/* ---- Celular em pé: uma barra só embaixo, e o resto é mapa (o mesmo limite está em GameScreen.ts) ---- */
+#dock, .duel, .dock-only, #frame { display: none; }
+@media (max-width: 759px) and (orientation: portrait) {
+  .playing #ball, .playing #status, .playing #caption, .playing #zoom, .playing #full, .playing #bonus-toggle, #help, #d-wait { display: none; }
+  #frame { display: grid; }
+  .labeled.dock-only { display: flex; }
+  #topbar { top: calc(8px + var(--sat)); left: calc(8px + var(--sal)); right: calc(8px + var(--sar)); gap: 10px; }
+  #actions { left: 0; right: 0; bottom: 0; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px 12px; padding: 0 14px calc(12px + var(--sab)); background: var(--night); border-radius: 22px 22px 0 0; pointer-events: auto; }
+  #dock { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; padding-top: 12px; }
+  #dock > .sym { width: 24px; height: 24px; }
+  #dock p { flex: 1; min-width: 0; line-height: 1.15; }
+  #dock p > b { display: block; font-size: 19px; font-weight: 800; }
+  #dock p > span { display: block; font-size: 15px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #dock p > span b { color: var(--ink); }
+  #dock-clock { font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  #dock-time { position: absolute; top: 0; left: 8px; right: 8px; height: 4px; border-radius: 2px; background: var(--pc); transform-origin: left; transition: transform 0.2s linear; }
+  #dock.hurry #dock-time { background: var(--gold); }
+  #dock.hurry #dock-clock { color: var(--gold); font-size: 26px; }
+  .small-actions { gap: 2px; flex-wrap: wrap; }
+  .small-actions .labeled { min-width: 50px; gap: 4px; font-size: 13px; }
+  .small-actions .round { width: 44px; height: 44px; box-shadow: none; background: var(--well); color: #fff; }
+  .small-actions .labeled.on .round { background: var(--gold); color: #4a3300; box-shadow: none; }
+  .small-actions .round em { right: -8px; top: -4px; min-width: 20px; height: 20px; padding: 0 5px; font-size: 13px; line-height: 20px; background: #fff; color: var(--sea); }
+  .small-actions .round em.dock-only { display: block; }
+  #actions > .big { flex: 1 1 0; min-width: 158px; gap: 6px; min-height: 54px; padding: 0 8px; font-size: 18px; box-shadow: none; white-space: nowrap; }
+  #actions > .speed { flex: 1; text-align: right; }
+  #actions > .speed > span { display: none; }
+  #actions > .speed .segmented { min-height: 48px; border-radius: 16px; background: var(--well); }
+  #actions > .speed button { min-height: 44px; padding: 4px 8px; }
+  #banner, #defense { bottom: calc(var(--dock, 140px) + 12px); }
+  #legend { top: calc(62px + var(--sat)); }
+  #toast, #net { top: calc(64px + var(--sat)); }
+  .bonus-on #toast, .bonus-on #net { top: calc(116px + var(--sat)); }
+
+  /* Combate: uma linha, e os dados sobre o mapa */
+  #panel { padding: 12px 14px calc(12px + var(--sab)); border-radius: 22px 22px 0 0; }
+  .versus { display: none; }
+  .duel { display: flex; align-items: center; gap: 12px; margin-bottom: 10px; }
+  .duel p { flex: 1; min-width: 0; line-height: 1.2; font-size: 17px; }
+  .duel .icon { display: inline-block; width: 18px; height: 18px; margin: 0 5px; vertical-align: -3px; }
+  .duel p > span { display: block; color: var(--ink-2); font-size: 15px; }
+  .duel strong { font-size: 32px; font-weight: 800; line-height: 1; font-variant-numeric: tabular-nums; }
+  .effects { justify-content: flex-start; margin: 0 0 10px; }
+  #panel .dice { position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); width: max-content; margin: 0; padding: 8px 14px 2px; border-radius: 20px; background: var(--night); visibility: hidden; }
+  #panel .dice.rolled { visibility: visible; }
+  #panel .panel-actions .big { min-height: 54px; box-shadow: none; font-size: 19px; }
+  #panel .panel-actions .big.danger { box-shadow: inset 0 0 0 2px #ffc93c; }
+  #panel .panel-actions .big small { margin-top: 1px; font-size: 13px; }
+  #panel .panel-actions .round { width: 50px; height: 50px; box-shadow: none; background: var(--well); color: #fff; }
+  #panel .panel-title { font-size: 18px; }
+  #panel .ends { margin-top: 4px; }
+  #panel .ends b { font-size: 24px; }
+  #panel .slider { margin: 4px 0 8px; }
+  #panel .quick { margin-bottom: 8px; }
+}
+
 /* ---- Telas largas ---- */
 @media (min-width: 760px) {
   #topbar { left: 50%; right: auto; width: min(620px, calc(100vw - 24px)); transform: translateX(-50%); }

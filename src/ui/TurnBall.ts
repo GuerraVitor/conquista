@@ -7,7 +7,7 @@ import { symbolSvg } from './symbols';
 
 const PLACE_KEY = 'conquista.ball';
 /** Nos últimos segundos a bola pulsa e o tempo cresce. */
-const ALERT_SECONDS = 20;
+export const ALERT_SECONDS = 20;
 const EDGE = 12;
 
 export interface BallInfo {
@@ -19,7 +19,7 @@ export interface BallInfo {
   phase: { icon: IconName; label: string };
 }
 
-const clock = (s: number) => `${Math.floor(Math.ceil(s) / 60)}:${String(Math.ceil(s) % 60).padStart(2, '0')}`;
+export const clock = (s: number) => `${Math.floor(Math.ceil(s) / 60)}:${String(Math.ceil(s) % 60).padStart(2, '0')}`;
 
 export class TurnBall {
   private el = $('ball');
