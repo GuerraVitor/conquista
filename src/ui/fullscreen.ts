@@ -33,7 +33,7 @@ function showHelp() {
     <h2>Tela cheia</h2>
     <p>Este navegador não deixa o jogo ocupar a tela toda por um botão. No iPhone, dá para fazer assim:</p>
     <ol><li>Toque em <b>Compartilhar</b> no navegador.</li><li>Escolha <b>Adicionar à Tela de Início</b>.</li><li>Abra o Conquista pelo ícone novo.</li></ol>
-    <div class="buttons"><button id="full-ok" class="primary">Entendi</button></div>`);
+    <div class="buttons"><button id="full-ok" data-back class="primary">Entendi</button></div>`);
   m.querySelector<HTMLButtonElement>('#full-ok')!.onclick = () => hideModal();
 }
 

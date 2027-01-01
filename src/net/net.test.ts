@@ -6,9 +6,19 @@ import { IllegalAction, type Action, type GameState } from '../game/types';
 import { testMap } from '../test/maps';
 import { packet, unpack } from './mqtt';
 import { NetPlay } from './NetPlay';
-import { digest, type Message, type Room } from './room';
+import { digest, roomLink, type Message, type Room } from './room';
 
 const map = testMap();
+
+describe('link da sala', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('no site usa o próprio endereço; no aplicativo, o do site público', () => {
+    vi.stubGlobal('location', { origin: 'https://localhost', pathname: '/' });
+    expect(roomLink('abc')).toBe('https://localhost/#sala=abc');
+    vi.stubGlobal('Capacitor', { isNativePlatform: () => true });
+    expect(roomLink('abc')).toBe('https://guerravitor.github.io/conquista/#sala=abc');
+  });
+});
 
 describe('pacotes MQTT', () => {
   it('junta pedaços e separa pacotes colados', () => {

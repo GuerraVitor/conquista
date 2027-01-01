@@ -47,7 +47,7 @@ export function showGuide(onClose: () => void, groups: GuideGroup[] = []) {
       ${part('Ver o mapa', '<p>Arraste para andar e use dois dedos (ou a roda do mouse) para o zoom.</p><p>O controle com o percentual faz o mesmo, em passos pequenos.</p><p>Afaste bastante e o mapa vira um <b>globo</b>, que você gira com o dedo. Dá para jogar nele também. Aproxime para voltar.</p>')}
       ${part('Linhas pontilhadas', '<p>São rotas pelo mar: os dois lados são vizinhos e podem se atacar. As que saem pela borda ligam um lado do mapa ao outro, como Alasca e Rússia.</p>')}
     </div>
-    <div class="buttons"><button id="guide-close" class="primary">Fechar</button></div>`);
+    <div class="buttons"><button id="guide-close" data-back class="primary">Fechar</button></div>`);
   m.querySelector<HTMLButtonElement>('#guide-close')!.onclick = () => { hideModal(); onClose(); };
 }
 
@@ -60,7 +60,7 @@ export function showIntro(goal: string, onClose: () => void) {
     ${STEPS}
     <p><b>Para ganhar:</b> ${esc(goal)}</p>
     <p class="muted">O jogo avisa cada passo. As regras completas ficam no botão <b>?</b>.</p>
-    <div class="buttons"><button id="intro-ok" class="primary">Entendi</button></div>`);
+    <div class="buttons"><button id="intro-ok" data-back class="primary">Entendi</button></div>`);
   const ok = m.querySelector<HTMLButtonElement>('#intro-ok')!;
   ok.onclick = () => { localStorage.setItem(INTRO_KEY, '1'); hideModal(); onClose(); };
   ok.focus();

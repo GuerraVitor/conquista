@@ -17,6 +17,7 @@ import { BOARD_SCOPE } from './map/readyMaps';
 import type { MapData } from './map/types';
 import { NetPlay } from './net/NetPlay';
 import { codeFromUrl, Room } from './net/room';
+import { setUrl, setupBack } from './ui/back';
 import { $ } from './ui/dom';
 import { setupFullscreenButton } from './ui/fullscreen';
 import { GameScreen, loadSave } from './ui/GameScreen';
@@ -27,6 +28,7 @@ const BASE = import.meta.env.BASE_URL;
 
 async function start() {
   setupFullscreenButton();
+  setupBack();
   // As fontes precisam estar prontas antes de o canvas desenhar os textos.
   const fonts = Promise.all([600, 700, 800].map((w) => document.fonts.load(`${w} 14px "Barlow Semi Condensed"`))).catch(() => undefined);
   let screen: GameScreen | null = null;
@@ -117,7 +119,7 @@ async function start() {
     await play({ scope: BOARD_SCOPE, size: 'medium' }, () => sync.state, sync.seconds, new NetPlay(room, sync.seats, sync.seconds, name, hostId, sync.v), sync.left);
   };
 
-  const leaveRoom = () => history.replaceState(null, '', location.pathname + location.search);
+  const leaveRoom = () => setUrl(location.pathname + location.search);
 
   const play = async (config: MapConfig, makeState: (gm: GameMap) => GameState, turnSeconds: number, net: NetPlay | null, left?: number) => {
     // Mapas incomuns levam alguns segundos para encaixar as peças.

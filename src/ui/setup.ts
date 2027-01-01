@@ -245,7 +245,7 @@ export function showSetup(opts: SetupOptions): Promise<SetupResult | 'continue'>
         </div>
         <div class="options-foot">
           ${error ? `<p class="error" role="alert">${error}</p>` : ''}
-          <button id="done" class="big">Pronto</button>
+          <button id="done" data-back class="big">Pronto</button>
         </div>
       </div>`;
 

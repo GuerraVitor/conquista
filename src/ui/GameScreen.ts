@@ -6,6 +6,7 @@
 // painel na base da tela.
 import { autoTurn, botAction } from '../game/bot';
 import { applyAction, attackTargets, canFortify, dieSides, fortifyTargets, movableFrom, pendingBoosts, reinforcementsFor, specialsOf, territoriesOf } from '../game/engine';
+import { setBackInGame } from './back';
 import { canFullscreen, isFullscreen, toggleFullscreen } from './fullscreen';
 import { conquestOdds } from '../game/odds';
 import { describeObjective, objectiveProgress } from '../game/objectives';
@@ -141,6 +142,7 @@ export class GameScreen {
     this.turnLog = new TurnLog(map);
     this.turnLog.start(state);
     window.addEventListener('keydown', this.onKey);
+    setBackInGame(() => this.handleBack());
     window.addEventListener('resize', this.onResize);
     window.addEventListener('pointerdown', this.hideInfo, true);
     if (state.phase === 'occupy') this.moveCount = state.occupy!.min;
@@ -405,6 +407,17 @@ export class GameScreen {
   }
 
   private hideInfo = () => { $('tooltip').hidden = true; };
+
+  /** Voltar do celular: fecha a camada de cima; sem nenhuma, abre a pausa. */
+  private handleBack() {
+    const zoomMenu = $('zoom').querySelector<HTMLElement>('#z-menu');
+    if (this.sheet) this.openSheet(null);
+    else if (zoomMenu && !zoomMenu.hidden) $('z-now').click();
+    else if (this.blitzing) { this.stopBlitz(); this.renderHud(); }
+    else if (this.rolling) return;
+    else if (this.selected !== null && !this.watching()) this.select(this.target !== null ? this.selected : null);
+    else this.openMenu();
+  }
 
   private onKey = (e: KeyboardEvent) => {
     if (!$('modal').hidden) return;
@@ -878,14 +891,14 @@ export class GameScreen {
     const humansAlive = this.humans().some((p) => p.alive);
     const name = esc(this.state.players[player].name);
     if (humansAlive) {
-      const m = showModal(`<h2>${name} foi eliminado</h2><div class="buttons"><button id="ok" class="primary">Continuar</button></div>`);
+      const m = showModal(`<h2>${name} foi eliminado</h2><div class="buttons"><button id="ok" data-back class="primary">Continuar</button></div>`);
       m.querySelector<HTMLButtonElement>('#ok')!.onclick = () => hideModal();
       return;
     }
     const m = showModal(`
       <h2>${name} foi eliminado</h2>
       <p>Você pode assistir à partida até o fim.</p>
-      <div class="buttons"><button id="new">Nova partida</button><button id="watch" class="primary">Assistir</button></div>`);
+      <div class="buttons"><button id="new">Nova partida</button><button id="watch" data-back class="primary">Assistir</button></div>`);
     m.querySelector<HTMLButtonElement>('#watch')!.onclick = () => { hideModal(); if (!this.net) this.setSpeed(BOT_SPEEDS.length - 1); };
     m.querySelector<HTMLButtonElement>('#new')!.onclick = () => { hideModal(); clearSave(); this.leave(); };
   }
@@ -902,7 +915,7 @@ export class GameScreen {
       <p>${how}</p>
       <p class="muted">Partida encerrada na rodada ${s.round}.</p>
       ${reveal}
-      <div class="buttons"><button id="see">Ver o mapa</button><button id="again" class="primary">Nova partida</button></div>`);
+      <div class="buttons"><button id="see" data-back>Ver o mapa</button><button id="again" class="primary">Nova partida</button></div>`);
     m.querySelector<HTMLButtonElement>('#see')!.onclick = () => hideModal();
     m.querySelector<HTMLButtonElement>('#again')!.onclick = () => { hideModal(); this.leave(); };
   }
@@ -926,7 +939,7 @@ export class GameScreen {
       </div>
       <p class="muted touch-only">Segure o dedo num território: nos seus, posiciona tropas em sequência; nos outros, mostra os detalhes. Dois dedos aproximam.</p>
       <p class="muted mouse-only"><kbd>Enter</kbd> avança, <kbd>←</kbd> <kbd>→</kbd> mudam quantas tropas se movem, <kbd>Esc</kbd> desfaz a seleção, <kbd>Z</kbd> desfaz o reforço, <kbd>B</kbd> bônus, <kbd>Home</kbd> mapa inteiro. <kbd>Shift</kbd>+clique posiciona tudo ou ataca até conquistar.</p>
-      <button id="m-back" class="big">${icon('play')}Continuar</button>`);
+      <button id="m-back" data-back class="big">${icon('play')}Continuar</button>`);
     const on = (id: string, fn: () => void) => m.querySelector<HTMLButtonElement>(id)?.addEventListener('click', fn);
     const close = () => { this.paused = false; hideModal(); };
     on('#m-back', close);
@@ -949,7 +962,7 @@ export class GameScreen {
     const m = showModal(`
       <h2>${this.net ? 'Sair da partida?' : 'Nova partida?'}</h2>
       <p>${!this.net ? 'A partida atual continua salva até você começar outra.' : this.net.host ? 'Sem este aparelho a partida para. Ela continua salva: use "Continuar partida" para reabrir a sala.' : 'Um bot assume o seu lugar. Dá para voltar pelo mesmo link.'}</p>
-      <div class="buttons"><button id="no">Voltar</button><button id="yes" class="primary">${this.net ? 'Sair' : 'Nova partida'}</button></div>`);
+      <div class="buttons"><button id="no" data-back>Voltar</button><button id="yes" class="primary">${this.net ? 'Sair' : 'Nova partida'}</button></div>`);
     m.querySelector<HTMLButtonElement>('#no')!.onclick = () => this.openMenu();
     m.querySelector<HTMLButtonElement>('#yes')!.onclick = () => { hideModal(); this.leave(); };
   }
@@ -1519,6 +1532,7 @@ export class GameScreen {
     clearTimeout(this.bannerTimer);
     this.view.onZoom = null;
     window.removeEventListener('keydown', this.onKey);
+    setBackInGame(null);
     window.removeEventListener('resize', this.onResize);
     window.removeEventListener('pointerdown', this.hideInfo, true);
   }

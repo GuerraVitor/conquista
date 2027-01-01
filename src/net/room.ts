@@ -32,7 +32,11 @@ export function digest(state: GameState): number {
 }
 
 export const newCode = () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(12)))).replace(/\+/g, '-').replace(/\//g, '_');
-export const roomLink = (code: string) => `${location.origin}${location.pathname}#sala=${code}`;
+/** Endereço público do jogo: no aplicativo, a página roda num endereço interno que só existe no aparelho. */
+const SITE = 'https://guerravitor.github.io/conquista/';
+type Native = { Capacitor?: { isNativePlatform?: () => boolean } };
+const inApp = () => (globalThis as Native).Capacitor?.isNativePlatform?.() === true;
+export const roomLink = (code: string) => `${inApp() ? SITE : `${location.origin}${location.pathname}`}#sala=${code}`;
 export const codeFromUrl = () => /^#sala=([\w-]{16})$/.exec(location.hash)?.[1] ?? null;
 
 /** Identidade deste aparelho: permite voltar para o mesmo lugar depois de recarregar. */

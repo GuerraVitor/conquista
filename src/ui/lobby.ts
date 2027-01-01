@@ -48,7 +48,7 @@ export async function hostLobby(setup: SetupResult): Promise<Hosted | null> {
         <p id="lobby-status" class="muted" role="status"></p>
         <button id="go" class="big start" disabled>${icon('play')}Começar</button>
         <p class="muted">Deixe o jogo aberto neste aparelho: a partida depende dele.</p>
-        <button id="back">Voltar</button>
+        <button id="back" data-back>Voltar</button>
       </div>`;
     const timer = window.setInterval(() => {
       const now = Date.now();
@@ -108,7 +108,7 @@ export async function joinLobby(code: string): Promise<{ room: Room; sync: Sync;
         <ul id="seats" class="seats"></ul>
         <p id="lobby-status" class="muted" role="status"></p>
         <button id="rules">Como jogar</button>
-        <button id="back">Jogar sozinho</button>
+        <button id="back" data-back>Jogar sozinho</button>
       </div>`;
     const status = el.querySelector('#lobby-status')!;
     const done = (r: { room: Room; sync: Sync; hostId: string; name: string } | null) => { clearInterval(timer); room.onMessage = () => {}; el.hidden = true; el.innerHTML = ''; resolve(r); };
