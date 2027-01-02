@@ -5,13 +5,14 @@
 // cima), a bola da vez e poucos botões (embaixo). Atacar e mover abrem um
 // painel na base da tela.
 import { autoTurn, botAction, planCombat, type Combat } from '../game/bot';
-import { applyAction, attackTargets, canFortify, dieSides, fortifyTargets, movableFrom, pendingBoosts, reinforcementsFor, specialsOf, territoriesOf } from '../game/engine';
+import { applyAction, attackSides, attackTargets, canFortify, cardBlocker, defenseSides, fortifyTargets, isSieged, isSupported, movableFrom, reinforcementsFor, territoriesOf } from '../game/engine';
 import { setBackInGame } from './back';
+import { CARD_INFO, cardHtml } from './cards';
 import { canFullscreen, isFullscreen, toggleFullscreen } from './fullscreen';
 import { conquestOdds } from '../game/odds';
 import { describeObjective, objectiveProgress } from '../game/objectives';
 import { RULES } from '../game/rules';
-import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState, type SpecialKind } from '../game/types';
+import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState, type CardKind } from '../game/types';
 import { conquestEffects, lostSince, recapSince } from '../game/preview';
 import { botVote, MAX_VOTES, shareByVotes } from '../game/votes';
 import type { MapConfig } from '../map/generate';
@@ -28,13 +29,13 @@ import { symbolSvg } from './symbols';
 import { ALERT_SECONDS, clock, TurnBall } from './TurnBall';
 import { TurnLog } from './TurnLog';
 
-const SAVE_KEY = 'conquista.save.v4';
+const SAVE_KEY = 'conquista.save.v5';
 const SPEED_KEY = 'conquista.fastBots';
 const OVERLAY_KEY = 'conquista.bonusOverlay';
 
 /** Pausa (ms) antes de cada tipo de ação dos bots, para dar para acompanhar. */
 const BOT_DELAY: Record<Action['type'], number> = {
-  place: 300, attack: 260, occupy: 260, endAttack: 60, fortify: 260, endTurn: 200, boost: 260,
+  place: 300, attack: 260, occupy: 260, endAttack: 60, fortify: 260, endTurn: 200, card: 450,
 };
 /** Pausa a mais depois de um combate contra alguém deste aparelho, para ler o resultado. */
 const READ_DEFENSE_MS = 250;
@@ -46,8 +47,6 @@ const BOT_SPEEDS = [
 ];
 /** Segundos finais da vez: hora de reforçar os dados ou, se faltarem tropas, da votação. */
 const FINAL_SECONDS = 10;
-/** Quem encerra antes disso tem até este tempo para reforçar os dados. */
-const BOOST_SECONDS = 30;
 /** Folga para a jogada final de outro aparelho chegar. */
 const OVERDUE_SECONDS = 5;
 /** Tempo da bola no centro, anunciando a vez, antes de um bot começar. */
@@ -68,7 +67,7 @@ export function loadSave(): SavedGame | null {
     const raw = localStorage.getItem(SAVE_KEY);
     const s = raw ? (JSON.parse(raw) as SavedGame) : null;
     // Saves de versões antigas não são compatíveis.
-    return s && s.config && s.state?.version === 4 ? s : null;
+    return s && s.config && s.state?.version === 5 ? s : null;
   } catch {
     return null;
   }
@@ -85,7 +84,7 @@ const TOUCH_GAP = 48;
 /** Espaço dos dados, que no celular flutuam acima do painel de combate. */
 const DICE_ROOM = 104;
 
-type Sheet = 'players' | 'log' | 'objective';
+type Sheet = 'players' | 'log' | 'objective' | 'cards';
 
 type Battle = Extract<GameEvent, { type: 'battle' }>;
 const armiesText = (n: number) => plural(n, 'tropa', 'tropas');
@@ -134,8 +133,9 @@ export class GameScreen {
   private toastTimer = 0;
   private speed = Math.min(BOT_SPEEDS.length - 1, Number(localStorage.getItem(SPEED_KEY)) || 0);
   private overlay = localStorage.getItem(OVERLAY_KEY) === '1';
-  /** Reforço de dado que o próximo toque coloca. */
-  private boostKind: SpecialKind = 'atk';
+  /** Carta escolhida: o próximo toque num território usa. */
+  private card: CardKind | null = null;
+  private cardTimer = 0;
   /** Votação em andamento: escolhas de cada adversário; `voter` é a pessoa votando agora. */
   private vote: { ballots: Map<number, number[]>; bots: { id: number; at: number }[]; voter: number | null } | null = null;
   private destroyed = false;
@@ -191,7 +191,6 @@ export class GameScreen {
 
   private remotePlay(action: Action): boolean {
     const ok = this.dispatch(action, true);
-    if (this.state.phase === 'boost' && action.type !== 'boost') this.left = Math.min(this.left, BOOST_SECONDS);
     this.scheduleBot();
     return ok;
   }
@@ -200,7 +199,7 @@ export class GameScreen {
     const sameTurn = turnKey(next) === turnKey(this.state);
     this.state = next;
     this.undo = [];
-    this.selected = this.target = null;
+    this.selected = this.target = this.card = null;
     if (next.phase === 'occupy') this.moveCount = next.occupy!.min;
     if (!sameTurn) {
       this.vote = null;
@@ -319,16 +318,13 @@ export class GameScreen {
     if (this.vote?.voter != null) { this.castVote(this.vote.voter, t); return; }
     if (s.phase === 'over' || this.watching()) { this.showInfo(t, x, y); return; }
     const me = s.current;
+    if (this.card) { this.playCard(this.card, t); return; }
     switch (s.phase) {
       case 'reinforce': {
         if (s.owner[t] !== me) return this.flash('Reforce um território seu.');
         this.placeTroops(t, shift ? s.reinforcements : 1);
         return;
       }
-
-      case 'boost':
-        if (this.dispatch({ type: 'boost', territory: t, kind: this.currentBoost() })) this.finishBoost();
-        return;
 
       case 'attack':
         if (s.owner[t] === me) {
@@ -368,14 +364,15 @@ export class GameScreen {
 
   handleBackground() {
     this.closeRecap();
-    if (this.selected !== null && !this.busy) this.select(null);
+    if (this.card) this.holdCard(null);
+    else if (this.selected !== null && !this.busy) this.select(null);
   }
 
   /** Segurar o dedo: posiciona várias tropas num território seu, ou mostra os detalhes. */
   handleLongPress(t: number, x: number, y: number) {
     this.closeRecap();
     const s = this.state;
-    if (s.phase !== 'reinforce' || this.watching() || this.vote?.voter != null || s.owner[t] !== s.current || !$('modal').hidden) { this.showInfo(t, x, y); return; }
+    if (this.card || s.phase !== 'reinforce' || this.watching() || this.vote?.voter != null || s.owner[t] !== s.current || !$('modal').hidden) { this.showInfo(t, x, y); return; }
     let k = 0;
     const step = () => {
       this.holdTimer = 0;
@@ -436,8 +433,7 @@ export class GameScreen {
     tip.innerHTML = `<strong>${esc(terr.name)}</strong>
       <div>${symbolSvg(owner.id, hex(owner.color))} ${esc(owner.name)}, ${armiesText(s.armies[t])}</div>
       ${group ? `<div>${esc(group.name)}: bônus +${group.bonus}</div>` : ''}
-      ${terr.special ? `<div class="special">${icon(terr.special === 'atk' ? 'swords' : 'shield')}Reforça um dado de ${terr.special === 'atk' ? 'ataque' : 'defesa'}</div>` : ''}
-      <div>Ataque d${dieSides(s.atkLevel[t])}, defesa d${dieSides(s.defLevel[t])}</div>
+      <div class="special">${icon('shield')}${this.defenseText(t)}</div>
       <small>${esc(terr.countries.slice(0, 4).join(', '))}${terr.countries.length > 4 ? '…' : ''}</small>`;
     tip.hidden = false;
     const r = tip.getBoundingClientRect();
@@ -457,6 +453,7 @@ export class GameScreen {
     else if (zoomMenu && !zoomMenu.hidden) $('z-now').click();
     else if (this.blitzing) { this.stopBlitz(); this.renderHud(); }
     else if (this.rolling) return;
+    else if (this.card) this.holdCard(null);
     else if (this.selected !== null && !this.watching()) this.select(this.target !== null ? this.selected : null);
     else this.openMenu();
   }
@@ -467,6 +464,7 @@ export class GameScreen {
     const key = e.key.toLowerCase();
     if (key === 'escape') {
       if (this.sheet) this.openSheet(null);
+      else if (this.card) this.holdCard(null);
       else if (!this.busy) this.select(null);
     }
     if (key === 'b') this.toggleOverlay();
@@ -765,11 +763,19 @@ export class GameScreen {
           if (this.humans().some((p) => p.id === e.player) && s.phase !== 'over') this.humanEliminated(e.player);
           else if (s.phase !== 'over') this.flash(`${s.players[e.player].name} foi eliminado da partida.`);
           break;
-        case 'boosted':
-          this.feed = `${e.kind === 'atk' ? 'Ataque' : 'Defesa'} d${dieSides(e.level)} em <b>${this.terr(e.territory)}</b>`;
+        case 'cardPlayed':
+          this.feed = `Carta ${CARD_INFO[e.card].name} em <b>${this.terr(e.territory)}</b>`;
           if (this.quiet) break;
           this.view.pulse(e.territory);
-          this.floatText(e.territory, `d${dieSides(e.level)}`);
+          this.floatText(e.territory, e.card === 'troops' ? `+${RULES.cardTroops}` : CARD_INFO[e.card].name);
+          break;
+        case 'cardDrawn':
+          // Numa tela só de várias pessoas, a carta é segredo até a vez de quem ganhou.
+          if (this.humans().some((p) => p.id === e.player)) {
+            if (!e.card) this.flash(`Mão cheia: use uma carta para ganhar outra.`);
+            else if (this.humans().length === 1) this.showCardWon(e.card);
+            else this.flash(`${s.players[e.player].name} ganhou uma carta.`);
+          }
           break;
         case 'turnStarted':
           this.closeRecap();
@@ -779,10 +785,10 @@ export class GameScreen {
           this.undo = [];
           this.stopBlitz(true);
           this.handleLongPressEnd();
-          this.selected = this.target = this.lastBattle = null;
+          this.selected = this.target = this.lastBattle = this.card = null;
           this.feed = '';
           // O objetivo é secreto: não fica aberto para o próximo jogador.
-          if (this.sheet === 'objective' && this.humans().length > 1) this.sheet = null;
+          if ((this.sheet === 'objective' || this.sheet === 'cards') && this.humans().length > 1) this.sheet = null;
           this.announceTurn();
           break;
       }
@@ -831,7 +837,7 @@ export class GameScreen {
     if (!this.watching() || (this.leads() && (this.isBotTurn() || this.overdue > OVERDUE_SECONDS))) this.timeUp();
   }
 
-  /** Fim da vez chegando: votação se faltam tropas; senão, reforço dos dados. */
+  /** Fim da vez chegando: votação se ainda faltam tropas. */
   private finalSeconds() {
     const s = this.state;
     if (s.phase === 'reinforce') {
@@ -842,16 +848,10 @@ export class GameScreen {
       this.vote!.bots = this.vote!.bots.filter((b) => !due.includes(b));
       for (const b of due) this.vote!.ballots.set(b.id, botVote(s, this.gm, b.id));
       this.showVotes();
-    } else if (!this.watching() && (s.phase === 'attack' || s.phase === 'occupy' || s.phase === 'fortify')) {
-      if (!this.hasBoosts()) return;
-      this.stopBlitz(true);
-      // Quem já escolheu quantas mandar fica com a sua escolha.
-      if (s.phase === 'occupy' && this.moveCount !== s.occupy!.min) this.dispatch({ type: 'occupy', count: this.moveCount });
-      if (this.state.phase !== 'over') this.finish('boost');
     }
   }
 
-  // ---- Votação e reforço de dados ----------------------------------------------
+  // ---- Votação ------------------------------------------------------------------
 
   private startVote() {
     this.handleLongPressEnd();
@@ -908,63 +908,86 @@ export class GameScreen {
     this.view.setVotes(new Map());
   }
 
-  private currentBoost(): SpecialKind {
-    const { atk, def } = this.state.boosts;
-    return this.boostKind === 'atk' ? (atk ? 'atk' : 'def') : def ? 'def' : 'atk';
+  // ---- Cartas -------------------------------------------------------------------
+
+  /** Cartas que esta tela pode mostrar: as de quem joga aqui, e com várias pessoas só as de quem está na vez. */
+  private hand(): CardKind[] | null {
+    const owner = this.objectiveOwner();
+    return owner === null ? null : this.state.cards[owner];
   }
 
-  /** Depois do último reforço de dado a vez passa sozinha. */
-  private finishBoost() {
-    const s = this.state;
-    if (s.phase !== 'boost' || s.boosts.atk + s.boosts.def > 0) return;
-    window.setTimeout(() => {
-      if (!this.destroyed && this.state === s) { this.dispatch({ type: 'endTurn' }); this.scheduleBot(); }
-    }, 700);
+  private canPlayCards() {
+    return !this.watching() && !this.vote && (this.hand() ?? []).some((c) => cardBlocker(this.state, this.gm, c) === null);
   }
 
-  /** Quem joga ganhou reforços de dado que ainda não estão no mapa. */
-  private hasBoosts() {
-    const n = pendingBoosts(this.state, this.gm, this.state.current);
-    return n.atk + n.def > 0;
+  /** Separa uma carta para usar no próximo toque, ou guarda de volta. */
+  private holdCard(card: CardKind | null) {
+    if (card && (this.watching() || this.busy || cardBlocker(this.state, this.gm, card))) return;
+    this.closeRecap();
+    this.select(null);
+    this.card = card;
+    this.renderHud();
+    this.renderHighlight();
   }
 
-  /** Vai para o próximo passo da vez: mover, reforçar os dados ou passar. */
+  private playCard(card: CardKind, t: number) {
+    const why = cardBlocker(this.state, this.gm, card, t);
+    if (why) return this.flash(`${why[0].toUpperCase()}${why.slice(1)}.`);
+    this.card = null;
+    this.dispatch({ type: 'card', card, territory: t });
+  }
+
+  /** A carta sorteada aparece no meio da tela e some sozinha. */
+  private showCardWon(card: CardKind) {
+    const el = $('card-won');
+    el.innerHTML = `<small>Você conquistou e ganhou</small>${cardHtml(card, icon)}`;
+    el.hidden = true;
+    void el.offsetWidth;
+    el.hidden = false;
+    clearTimeout(this.cardTimer);
+    this.cardTimer = window.setTimeout(() => { el.hidden = true; }, 2600);
+  }
+
+  private cardsHtml() {
+    const s = this.state, mine = !this.watching();
+    const note = s.cardPlayed && mine ? 'Você já usou uma carta nesta vez.' : mine ? 'Use uma por vez. Toque na carta e depois no território.' : 'Use na sua vez, uma de cada vez.';
+    return `<p class="muted">${note}</p><div class="hand">${this.hand()!.map((c) => {
+      const why = mine ? cardBlocker(s, this.gm, c) : 'espere a sua vez';
+      return `<button data-card="${c}" ${why || this.vote ? 'disabled' : ''}>${cardHtml(c, icon)}</button>`;
+    }).join('')}</div>
+      <p class="muted">Conquiste ao menos um território na vez para ganhar uma carta. Cabem ${RULES.maxCards} na mão.</p>`;
+  }
+
+  /** Vai para o próximo passo da vez: mover ou passar. */
   private nextStep() {
     if (this.state.phase === 'attack') return this.endTurn({ type: 'endAttack' });
-    this.finish(this.state.phase === 'boost' ? 'end' : 'boost');
+    this.finish();
   }
 
-  /** Passa adiante; o que ficou sem decidir o jogo escolhe pelo melhor para quem joga. */
-  private finish(until: 'boost' | 'end') {
-    this.selected = this.target = null;
-    this.boostKind = 'atk';
-    this.auto(until);
-    if (this.state.phase === 'boost') this.left = Math.min(this.left, BOOST_SECONDS);
+  /** Passa a vez; as tropas paradas o jogo leva para a frente. */
+  private finish() {
+    this.selected = this.target = this.card = null;
+    this.auto();
     this.scheduleBot();
   }
 
   /** Faz as escolhas que faltam na vez e conta quais foram. */
-  private auto(until: 'boost' | 'end') {
+  private auto() {
     const mine = !this.watching();
     let moved = 0;
-    const boosted: string[] = [];
-    for (const action of autoTurn(this.state, this.gm, until)) {
+    for (const action of autoTurn(this.state, this.gm)) {
       if (!this.dispatch(action)) break;
       if (action.type === 'fortify') moved += action.count;
-      if (action.type === 'boost') boosted.push(`${action.kind === 'atk' ? 'ataque' : 'defesa'} em ${this.map.territories[action.territory].name}`);
     }
-    const parts = [moved ? `${armiesText(moved)} para a frente` : '', boosted.length > 2 ? `${boosted.length} reforços de dado` : boosted.length ? `dado de ${boosted.join(' e ')}` : ''].filter(Boolean);
-    const text = parts.length ? `O jogo escolheu: ${parts.join('; ')}.` : '';
+    const text = moved ? `O jogo levou ${armiesText(moved)} para a frente.` : '';
     if (!mine) return '';
     if (text) this.flash(text);
     return text;
   }
 
   private endTurn(action: Action = { type: 'endTurn' }) {
-    this.selected = this.target = null;
-    this.boostKind = 'atk';
+    this.selected = this.target = this.card = null;
     this.dispatch(action);
-    if (this.state.phase === 'boost') this.left = Math.min(this.left, BOOST_SECONDS);
     this.scheduleBot();
   }
 
@@ -983,11 +1006,11 @@ export class GameScreen {
     const me = this.state.current;
     const human = !this.isBotTurn();
     if (!$('modal').hidden) hideModal();
-    this.selected = this.target = null;
+    this.selected = this.target = this.card = null;
     const voted = this.state.phase === 'reinforce' && human ? this.state.reinforcements : 0;
     this.turnLog.markTimeout(voted);
     if (voted) this.placeByVote();
-    const chosen = this.state.current === me ? this.auto('end') : '';
+    const chosen = this.state.current === me ? this.auto() : '';
     if (human) this.flash(voted ? `Tempo esgotado: os adversários posicionaram ${armiesText(voted)}.` : `Tempo esgotado: a vez passou. ${chosen}`);
     this.scheduleBot();
   }
@@ -996,6 +1019,7 @@ export class GameScreen {
     const before = this.selected;
     this.selected = t;
     this.target = target;
+    this.card = null;
     this.renderHud();
     this.renderNumbers();
     this.renderHighlight();
@@ -1210,10 +1234,8 @@ export class GameScreen {
   private render() {
     if (this.quiet) return;
     const s = this.state;
-    for (let t = 0; t < this.gm.territoryCount; t++) {
-      this.view.setOwner(t, s.players[s.owner[t]].color, s.owner[t]);
-      this.view.setDice(t, dieSides(s.atkLevel[t]), dieSides(s.defLevel[t]));
-    }
+    for (let t = 0; t < this.gm.territoryCount; t++) this.view.setOwner(t, s.players[s.owner[t]].color, s.owner[t]);
+    this.view.setCharged(s.charged, RULES.bigDie);
     this.renderNumbers();
     this.renderHighlight();
     this.renderTopbar();
@@ -1253,7 +1275,7 @@ export class GameScreen {
 
   private odds(from: number, to: number) {
     const s = this.state;
-    const p = conquestOdds(s.armies[from], s.armies[to], dieSides(s.atkLevel[from]), dieSides(s.defLevel[to])) * 100;
+    const p = conquestOdds(s.armies[from], s.armies[to], attackSides(s, from), defenseSides(s, this.gm, to, s.current)) * 100;
     // Nos dados nunca há certeza: 0% e 100% só apareceriam por arredondamento.
     return Math.max(1, Math.min(99, Math.round(p)));
   }
@@ -1267,8 +1289,37 @@ export class GameScreen {
     return before ? lostSince(before, this.state.owner, this.state.current) : [];
   }
 
+  /** Por que um território defende com o dado que defende, para quem olha. */
+  private defenseText(t: number) {
+    const s = this.state, by = this.watching() ? this.viewer() : s.current;
+    if (s.forts[t]) return `Fortaleza: defende com d${RULES.bigDie}`;
+    if (!isSupported(s, this.gm, t)) return `Sem apoio: defende com d${RULES.die}`;
+    return isSieged(s, this.gm, t, by) ? `Cercado por você: defende com d${RULES.die}` : `Apoiado: defende com d${RULES.bigDie}`;
+  }
+
+  /**
+   * Escudos no mapa: fortalezas sempre. O apoio, só onde muda a jogada de quem
+   * está na vez: nos inimigos que ele pode atacar e, ao posicionar tropas, nos
+   * próprios territórios de fronteira.
+   */
+  private renderShields() {
+    const s = this.state, me = s.current, mine = !this.watching() && s.phase !== 'over';
+    const targets = this.selected !== null && s.phase === 'attack' ? new Set(attackTargets(s, this.gm, this.selected)) : null;
+    for (let t = 0; t < this.gm.territoryCount; t++) {
+      const own = s.owner[t] === me, edge = this.gm.adjacency[t].some((n) => own ? s.owner[n] !== me : s.owner[n] === me);
+      const show = mine && edge && (own ? s.phase === 'reinforce' || s.phase === 'fortify' : s.phase !== 'fortify' && (!targets || targets.has(t)));
+      this.view.setShield(t, s.forts[t] ? 'fort' : show && defenseSides(s, this.gm, t, me) > RULES.die ? 'support' : null);
+    }
+  }
+
   private renderHighlight() {
     const s = this.state;
+    this.renderShields();
+    if (this.card) {
+      const open = s.owner.flatMap((_, t) => (cardBlocker(s, this.gm, this.card!, t) === null ? [t] : []));
+      this.view.setHighlight({ selected: -1, targets: open, target: null });
+      return;
+    }
     if (s.phase === 'occupy' && !this.watching()) {
       const { from, to } = s.occupy!;
       this.view.setHighlight({ selected: from, targets: [to], target: to });
@@ -1318,14 +1369,12 @@ export class GameScreen {
     const text = this.vote && s.phase === 'reinforce'
       ? `Votação: onde entram as tropas de <b>${mine && this.humans().length === 1 ? 'você' : esc(p.name)}</b>?`
       : mine
-        ? `${name}: ${{ reinforce: 'distribua as suas tropas', attack: 'ataque os vizinhos', occupy: 'ocupe o território', fortify: 'mova as suas tropas', boost: 'reforce os seus dados' }[s.phase]}`
-        : `${name} está ${{ reinforce: 'distribuindo as tropas', attack: 'atacando', occupy: 'ocupando um território', fortify: 'movendo tropas', boost: 'reforçando os dados' }[s.phase]}`;
+        ? `${name}: ${{ reinforce: 'distribua as suas tropas', attack: 'ataque os vizinhos', occupy: 'ocupe o território', fortify: 'mova as suas tropas' }[s.phase]}`
+        : `${name} está ${{ reinforce: 'distribuindo as tropas', attack: 'atacando', occupy: 'ocupando um território', fortify: 'movendo tropas' }[s.phase]}`;
     const steps: [string, boolean][] = [
       ['Distribuir', s.phase === 'reinforce'],
       ['Atacar', s.phase === 'attack' || s.phase === 'occupy'],
       ['Mover', s.phase === 'fortify'],
-      // Sem reforço novo a vez passa direto.
-      ...(this.hasBoosts() || s.phase === 'boost' ? [['Dados', s.phase === 'boost'] as [string, boolean]] : []),
     ];
     const at = steps.findIndex(([, now]) => now);
     this.step = this.vote && s.phase === 'reinforce' ? 'Votação' : mine ? `${at + 1}. ${steps[at]?.[0] ?? ''}` : esc(p.name);
@@ -1337,12 +1386,6 @@ export class GameScreen {
   /** Último passo anunciado, para o aviso grande só aparecer quando ele muda. */
   private announced = '';
   private bannerTimer = 0;
-
-  /** Quantos reforços são de ataque e quantos de defesa. */
-  private boostCount() {
-    const { atk, def } = this.state.boosts;
-    return `<span class="boost-count">${atk ? `<b>${icon('swords')}${atk} de ataque</b>` : ''}${def ? `<b>${icon('shield')}${def} de defesa</b>` : ''}</span>`;
-  }
 
   /** Aviso grande no começo de cada passo da própria vez. */
   private showBanner() {
@@ -1357,10 +1400,9 @@ export class GameScreen {
     if (phase === 'reinforce' && DOCK.matches) { this.applyInsets(); this.view.showMost(this.front(s.current)); }
     if (phase === 'reinforce' && this.openRecap()) { $('banner').hidden = true; return; }
     const texts: Record<string, [string, string]> = {
-      reinforce: [`Você ganhou ${armiesText(s.reinforcements)}`, 'Toque nos seus territórios para distribuir'],
+      reinforce: [`Você ganhou ${armiesText(s.reinforcements)}`, s.rested[s.current] ? `+${RULES.restBonus} por ter segurado a última vez. Toque nos seus territórios` : 'Toque nos seus territórios para distribuir'],
       attack: ['Agora ataque!', 'Toque num território seu e depois num vizinho inimigo'],
       fortify: ['Agora mova as tropas', 'Cada tropa anda só um território. Toque de onde saem e para onde vão'],
-      boost: [s.boosts.atk + s.boosts.def === 1 ? 'Você ganhou um reforço de dado' : `Você ganhou ${s.boosts.atk + s.boosts.def} reforços de dado`, `${this.boostCount()}Toque no território seu que vai ficar mais forte. É permanente!`],
     };
     const [title, hint] = texts[phase];
     const el = $('banner');
@@ -1385,7 +1427,7 @@ export class GameScreen {
     document.body.style.setProperty('--pcd', shade(p.color));
     document.body.style.setProperty('--on', textOn(p.color));
 
-    const phases = { reinforce: { icon: 'swords', label: 'reforço' }, attack: { icon: 'swords', label: 'ataque' }, occupy: { icon: 'swords', label: 'ataque' }, fortify: { icon: 'move', label: 'mover' }, boost: { icon: 'shield', label: 'dados' }, over: { icon: 'trophy', label: 'fim' } } as const;
+    const phases = { reinforce: { icon: 'swords', label: 'reforço' }, attack: { icon: 'swords', label: 'ataque' }, occupy: { icon: 'swords', label: 'ataque' }, fortify: { icon: 'move', label: 'mover' }, over: { icon: 'trophy', label: 'fim' } } as const;
     this.ball.update({
       player: p.id, color: p.color, troops: s.phase === 'reinforce' ? s.reinforcements : 0, phase: phases[s.phase],
       label: !bot && this.humans().length === 1 ? 'Sua vez' : p.name,
@@ -1400,35 +1442,35 @@ export class GameScreen {
     const small = (id: string, name: IconName, label: string, extra = '', disabled = false, on = false, kind = '') =>
       `<button id="${id}" class="labeled ${kind} ${on ? 'on' : ''}" ${disabled ? 'disabled' : ''}><span class="round">${icon(name)}${extra}</span>${label}</button>`;
     const voters = this.vote && !this.net ? this.humans().filter((h) => h.alive && h.id !== s.current) : [];
-    const boost = (kind: SpecialKind, name: IconName, label: string) =>
-      small(`a-${kind}`, name, label, `<em>${s.boosts[kind]}</em>`, s.boosts[kind] === 0, this.currentBoost() === kind);
+    const hand = this.hand();
     const actions = $('actions');
     // O quanto falta do objetivo, só quando a tela é de uma pessoa.
     const goal = this.humans().length === 1 && this.objectiveOwner() !== null ? `<em class="dock-only">${Math.round(objectiveProgress(s, this.gm, this.objectiveOwner()!) * 100)}%</em>` : '';
-    const hint = s.phase === 'reinforce' && canAct && !this.vote ? `${s.reinforcements === 1 ? 'Falta' : 'Faltam'} <b>${armiesText(s.reinforcements)}</b>. ${caption}` : caption;
-    actions.innerHTML = `<div id="dock"><i id="dock-time"></i>${symbolSvg(p.id, hex(p.color))}<p><b>${this.step}</b><span>${hint}</span></p><span id="dock-clock" role="timer"></span></div>
+    const hint = s.phase === 'reinforce' && canAct && !this.vote && !this.card ? `${s.reinforcements === 1 ? 'Falta' : 'Faltam'} <b>${armiesText(s.reinforcements)}</b>. ${caption}` : caption;
+    actions.innerHTML = `<div id="dock"><i id="dock-time"></i>${symbolSvg(p.id, hex(p.color))}<p><b>${this.card ? `Carta: ${CARD_INFO[this.card].name}` : this.step}</b><span>${hint}</span></p><span id="dock-clock" role="timer"></span></div>
       <div class="small-actions">
         ${s.phase !== 'over' && !voters.length ? small('a-bonus', this.overlay ? 'eye' : 'eyeClosed', 'Bônus', '', false, this.overlay, 'dock-only') : ''}
         ${voters.map((h) => `<button data-voter="${h.id}" class="labeled ${this.vote!.voter === h.id ? 'on' : ''}"><span class="round">${symbolSvg(h.id, hex(h.color))}<em>${(this.vote!.ballots.get(h.id) ?? []).length}</em></span>${esc(h.name)}</button>`).join('')}
-        ${canAct && s.phase === 'boost' ? boost('atk', 'swords', 'Ataque') + boost('def', 'shield', 'Defesa') : ''}
         ${canAct && !voters.length && this.undo.length ? small('a-undo', 'undo', 'Desfazer') : ''}
         ${canAct && s.phase === 'reinforce' && !this.vote ? small('a-auto', 'layers', 'Automático') : ''}
-        ${canAct && !this.busy && (s.phase === 'attack' || s.phase === 'fortify') && this.stepsLeft() ? small('a-pass', 'fast', 'Encerrar') : ''}
-        ${s.winMode === 'objective' && s.phase !== 'boost' && !voters.length ? small('a-objective', 'target', 'Objetivo', goal, this.objectiveOwner() === null) : ''}
+        ${canAct && !this.busy && (s.phase === 'attack' || s.phase === 'fortify') && this.stepsLeft() ? small('a-pass', 'fast', 'Encerrar', '', false, false, 'wide-only') : ''}
+        ${hand?.length && s.phase !== 'over' && !voters.length ? small('a-cards', 'cards', 'Cartas', `<em>${hand.length}</em>`, this.busy, this.card !== null, this.canPlayCards() ? 'ready' : '') : ''}
+        ${s.winMode === 'objective' && !voters.length ? small('a-objective', 'target', 'Objetivo', goal, this.objectiveOwner() === null) : ''}
       </div>${main}`;
     const on = (root: HTMLElement, id: string, fn: () => void) => root.querySelector<HTMLButtonElement>(id)?.addEventListener('click', fn);
     on(actions, '#a-bonus', () => this.toggleOverlay());
-    on(actions, '#a-auto', () => { const a = botAction(this.state, this.gm); if (a.type === 'place') this.placeTroops(a.territory, a.count); });
-    on(actions, '#a-pass', () => this.finish('end'));
+    on(actions, '#a-auto', () => { this.card = null; const a = botAction(this.state, this.gm, false); if (a.type === 'place') this.placeTroops(a.territory, a.count); });
+    on(actions, '#a-pass', () => this.finish());
+    on(actions, '#a-cards', () => (this.card ? this.holdCard(null) : this.openSheet(this.sheet === 'cards' ? null : 'cards')));
     on(actions, '#a-undo', () => this.undoPlace());
     on(actions, '#a-objective', () => this.openSheet(this.sheet === 'objective' ? null : 'objective'));
-    for (const kind of ['atk', 'def'] as const) on(actions, `#a-${kind}`, () => { this.boostKind = kind; this.renderHud(); });
     actions.querySelectorAll<HTMLButtonElement>('[data-voter]').forEach((b) => {
       const id = Number(b.dataset.voter);
       b.onclick = () => { this.vote!.voter = this.vote!.voter === id ? null : id; this.renderHud(); };
     });
     on(actions, '#d-end-turn', () => this.nextStep());
     actions.querySelectorAll<HTMLButtonElement>('[data-speed]').forEach((b) => { b.onclick = () => { this.setSpeed(Number(b.dataset.speed)); this.renderHud(); }; });
+    on(actions, '#d-card', () => this.holdCard(null));
     on(actions, '#d-skip', () => this.skipBots());
     on(actions, '#d-new', () => this.leave());
     document.body.style.setProperty('--dock', `${actions.offsetHeight}px`);
@@ -1438,7 +1480,7 @@ export class GameScreen {
 
   /** Ainda há passos antes de passar a vez, então vale um atalho. */
   private stepsLeft() {
-    return this.hasBoosts() || (this.state.phase === 'attack' && canFortify(this.state, this.gm));
+    return this.state.phase === 'attack' && canFortify(this.state, this.gm);
   }
 
   private hudContent(): { caption: string; main: string } {
@@ -1449,17 +1491,16 @@ export class GameScreen {
     if (this.watching() && (!this.isBotTurn() || !this.leads())) return { caption: this.feed || `Vez de ${esc(s.players[s.current].name)}`, main: '' };
     if (this.watching() && this.canSkip()) return { caption: this.feed, main: big('d-skip', `Pular${icon('fast')}`) };
     if (this.watching()) return { caption: this.feed, main: `<div class="speed" role="group" aria-label="Velocidade dos bots"><span>Bots</span><div class="segmented">${BOT_SPEEDS.map(({ label }, i) => `<button data-speed="${i}" class="${this.speed === i ? 'on' : ''}" aria-pressed="${this.speed === i}">${label}</button>`).join('')}</div></div>` };
+    if (this.card) return { caption: CARD_INFO[this.card].pick, main: big('d-card', `${icon('close')}Guardar a carta`) };
     if (this.vote) return { caption: 'Votação aberta! Posicione já as suas tropas', main: '' };
     // O botão diz qual é o próximo passo.
-    const next = s.phase === 'attack' && canFortify(s, this.gm) ? 'Mover tropas' : this.hasBoosts() ? 'Reforçar dados' : 'Passar a vez';
+    const next = s.phase === 'attack' && canFortify(s, this.gm) ? 'Mover tropas' : 'Passar a vez';
     const end = big('d-end-turn', `${next}${icon('next')}`);
     switch (s.phase) {
       case 'reinforce':
         return { caption: 'Toque nos seus territórios', main: big('d-wait', `${s.reinforcements === 1 ? 'Falta' : 'Faltam'} ${armiesText(s.reinforcements)}`, true) };
       case 'attack':
         return { caption: this.selected === null ? 'Toque num território seu para atacar' : `<b>${this.terr(this.selected)}</b>: escolha o alvo`, main: end };
-      case 'boost':
-        return { caption: s.boosts.atk + s.boosts.def ? `Escolha onde seu dado de <b>${this.currentBoost() === 'atk' ? 'ataque' : 'defesa'}</b> aumenta` : 'Dados reforçados', main: big('d-end-turn', `Passar${icon('next')}`) };
       case 'fortify':
         return { caption: this.selected === null ? 'Mover: toque de onde saem as tropas' : `<b>${this.terr(this.selected)}</b>: escolha o destino`, main: end };
       default:
@@ -1484,7 +1525,7 @@ export class GameScreen {
 
     if (kind === 'battle') {
       const b = this.lastBattle;
-      const atkSides = dieSides(s.atkLevel[from!]), defSides = dieSides(s.defLevel[to!]);
+      const atkSides = attackSides(s, from!), defSides = defenseSides(s, this.gm, to!, s.current);
       const rolled = b && b.from === from && b.to === to && !this.rolling ? b : null;
       const middle = this.showOdds() ? `<b>${this.odds(from!, to!)}%</b><span>de vencer</span>` : icon('swords');
       // Quantos dados cada lado joga na próxima rolagem.
@@ -1545,11 +1586,13 @@ export class GameScreen {
   /** O que se ganha ao conquistar o alvo, além do território. */
   private effectsHtml(t: number) {
     const s = this.state, e = conquestEffects(s, this.gm, t), foe = esc(s.players[s.owner[t]].name);
+    const guarded = s.forts[t] || isSupported(s, this.gm, t);
     const items = [
+      guarded && (defenseSides(s, this.gm, t, s.current) > RULES.die ? `${icon('shield')}${s.forts[t] ? 'Fortaleza' : 'Apoiado'}: defende com d${RULES.bigDie}` : `${icon('swords')}Cerco: tirou o escudo`),
       e.eliminates && `${icon('trophy')}Elimina ${foe}`,
       e.closes && `${icon('plus')}Fecha ${esc(e.closes.name)}: +${e.closes.bonus} por vez`,
       e.breaks && `${icon('minus')}Tira de ${foe} os +${e.breaks.bonus} de ${esc(e.breaks.name)}`,
-      e.boost && `${icon(e.boost === 'atk' ? 'swords' : 'shield')}Reforça um dado de ${e.boost === 'atk' ? 'ataque' : 'defesa'}`,
+      e.card && `${icon('cards')}Ganha uma carta`,
     ].filter(Boolean);
     return items.length ? `<ul class="effects">${items.map((x) => `<li>${x}</li>`).join('')}</ul>` : '';
   }
@@ -1603,12 +1646,12 @@ export class GameScreen {
     const el = $('sheet');
     const back = $('sheet-back');
     const owner = this.objectiveOwner();
-    if (this.sheet === 'objective' && owner === null) this.sheet = null;
+    if ((this.sheet === 'objective' && owner === null) || (this.sheet === 'cards' && !this.hand()?.length)) this.sheet = null;
     el.hidden = back.hidden = this.sheet === null;
     if (this.sheet === null) return;
     const scroll = el.dataset.kind === this.sheet ? el.querySelector('.sheet-body')?.scrollTop ?? 0 : 0;
-    const titles: Record<Sheet, string> = { players: 'Jogadores', log: 'Jogadas', objective: 'Objetivo secreto' };
-    const content = this.sheet === 'players' ? this.playersHtml() : this.sheet === 'log' ? this.turnLog.html(this.state) : this.objectiveHtml(owner!);
+    const titles: Record<Sheet, string> = { players: 'Jogadores', log: 'Jogadas', objective: 'Objetivo secreto', cards: 'Suas cartas' };
+    const content = this.sheet === 'players' ? this.playersHtml() : this.sheet === 'log' ? this.turnLog.html(this.state) : this.sheet === 'cards' ? this.cardsHtml() : this.objectiveHtml(owner!);
     el.dataset.kind = this.sheet;
     el.innerHTML = `
       <div class="sheet-head"><h2>${titles[this.sheet]}</h2><button id="sheet-close" class="round small" aria-label="Fechar">${icon('close')}</button></div>
@@ -1616,6 +1659,7 @@ export class GameScreen {
     el.querySelector('.sheet-body')!.scrollTop = scroll;
     el.querySelector<HTMLButtonElement>('#sheet-close')!.onclick = () => this.openSheet(null);
     back.onclick = () => this.openSheet(null);
+    for (const b of el.querySelectorAll<HTMLButtonElement>('[data-card]')) b.onclick = () => { this.openSheet(null); this.holdCard(b.dataset.card as CardKind); };
   }
 
   private objectiveHtml(player: number) {
@@ -1630,10 +1674,6 @@ export class GameScreen {
 
   private playersHtml() {
     const s = this.state;
-    const specials = (id: number) => {
-      const n = specialsOf(s, this.gm, id);
-      return `<span class="spec">${icon('swords')}${n.atk}${icon('shield')}${n.def}</span>`;
-    };
     const rows = s.players.map((p) => {
       const terr = territoriesOf(s, p.id);
       const armies = terr.reduce((a, t) => a + s.armies[t], 0);
@@ -1641,7 +1681,7 @@ export class GameScreen {
       if (!p.alive) return `<tr class="dead"><th>${symbolSvg(p.id, hex(p.color))} ${esc(p.name)}</th><td colspan="4">eliminado</td></tr>`;
       return `<tr class="${p.id === s.current ? 'now' : ''}">
         <th>${symbolSvg(p.id, hex(p.color))} ${esc(p.name)}${groups.length ? `<small>Domina ${groups.join(', ')}</small>` : ''}</th>
-        <td>${terr.length}</td><td>${armies}</td><td>+${reinforcementsFor(s, this.gm, p.id)}</td><td>${specials(p.id)}</td>
+        <td>${terr.length}</td><td>${armies}</td><td>+${reinforcementsFor(s, this.gm, p.id)}</td><td>${s.cards[p.id].length}</td>
       </tr>`;
     }).join('');
     const noun = this.gm.groupNoun ?? 'continente';
@@ -1651,7 +1691,7 @@ export class GameScreen {
       const lead = counts.indexOf(Math.max(...counts));
       return `<li><span>${esc(g.name)}</span><span class="lead">${symbolSvg(lead, hex(s.players[lead].color))} ${counts[lead]}/${g.territories.length}</span><b>+${g.bonus}</b></li>`;
     }).join('');
-    return `<table class="ptable"><thead><tr><td></td><td>Terr.</td><td>Tropas</td><td>Reforço</td><td>Dados</td></tr></thead><tbody>${rows}</tbody></table>
+    return `<table class="ptable"><thead><tr><td></td><td>Terr.</td><td>Tropas</td><td>Reforço</td><td>Cartas</td></tr></thead><tbody>${rows}</tbody></table>
       <h3>Bônus por ${esc(noun)}</h3><ul class="bonus">${bonuses}</ul>`;
   }
 
@@ -1686,7 +1726,7 @@ export class GameScreen {
     this.destroyed = true;
     document.body.classList.remove('playing');
     document.body.classList.remove('panel-open', 'bonus-on');
-    for (const id of ['tooltip', 'toast', 'sheet', 'sheet-back', 'panel', 'bonus-toggle', 'zoom', 'legend', 'net', 'status', 'banner', 'recap']) $(id).hidden = true;
+    for (const id of ['tooltip', 'toast', 'sheet', 'sheet-back', 'panel', 'bonus-toggle', 'zoom', 'legend', 'net', 'status', 'banner', 'recap', 'card-won']) $(id).hidden = true;
     this.net?.close();
     this.ball.destroy();
     this.stopBlitz(true);
@@ -1696,6 +1736,7 @@ export class GameScreen {
     clearTimeout(this.botTimer);
     clearTimeout(this.toastTimer);
     clearTimeout(this.bannerTimer);
+    clearTimeout(this.cardTimer);
     this.view.onZoom = null;
     window.removeEventListener('keydown', this.onKey);
     setBackInGame(null);

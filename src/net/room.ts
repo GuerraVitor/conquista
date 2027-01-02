@@ -25,7 +25,7 @@ export type Message =
 
 /** Resumo do estado, para descobrir se dois aparelhos divergiram. */
 export function digest(state: GameState): number {
-  const s = JSON.stringify([state.rng, state.owner, state.armies, state.atkLevel, state.defLevel, state.phase, state.current, state.round, state.reinforcements, state.boosts, state.placed]);
+  const s = JSON.stringify([state.rng, state.owner, state.armies, state.cards, state.cardPlayed, state.charged, state.forts, state.rested, state.phase, state.current, state.round, state.reinforcements]);
   let h = 2166136261;
   for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
   return h >>> 0;

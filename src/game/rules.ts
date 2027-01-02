@@ -6,8 +6,17 @@ export const RULES = {
   maxAttackDice: 3,
   maxDefenseDice: 2,
   minReinforcement: 3,
-  /** Faces do dado por nível de reforço. */
-  dieSides: [6, 8, 10, 12],
+  /** Faces do dado comum, e do maior: apoio, fortaleza e carta de ataque. */
+  die: 6,
+  bigDie: 8,
+  /** Vizinhos próprios que dão apoio à defesa, e territórios do atacante em volta que tiram esse apoio. */
+  supportNeighbors: 2,
+  siegeNeighbors: 2,
+  /** Cartas: máximo na mão e tropas da carta de tropas. */
+  maxCards: 3,
+  cardTroops: 3,
+  /** Tropas a mais para quem passou a última vez sem conquistar. */
+  restBonus: 2,
   /** Tropas em cada território no começo da partida. */
   startArmies: 3,
   /**
@@ -56,7 +65,6 @@ export function toGameMap(map: MapData): GameMap {
   return {
     territoryCount: map.territories.length,
     adjacency,
-    special: map.territories.map((t) => t.special),
     groupNoun: map.groupNoun ?? 'continente',
     groups: map.groups.map((g) => ({ id: g.id, name: g.name, territories: g.territories, bonus: groupBonus(g.territories, adjacency) })),
   };

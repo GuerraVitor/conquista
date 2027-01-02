@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { RULES, toGameMap } from '../game/rules';
-import { boardTerritoryOf, BOARD, BOARD_GROUPS, BOARD_ROUTES } from './board';
+import { boardTerritoryOf, BOARD, BOARD_ROUTES } from './board';
 import type { Atlas } from './atlas';
 import { generateMap } from './generate';
 import { isConnected } from './graph';
@@ -50,12 +50,6 @@ describe('tabuleiro', () => {
     const key = (a: string, b: string) => [a, b].sort().join(' - ');
     expect(map.links.filter((l) => l.type === 'sea').map((l) => key(name(l.a), name(l.b))).sort())
       .toEqual(BOARD_ROUTES.map((r) => key(r.a, r.b)).sort());
-  });
-
-  it('os especiais são metade ataque e metade defesa, em todos os continentes', () => {
-    expect(gm.special.filter((x) => x === 'atk')).toHaveLength(6);
-    expect(gm.special.filter((x) => x === 'def')).toHaveLength(6);
-    for (const g of BOARD_GROUPS) expect(BOARD.filter((b) => b.group === g.id && b.special).length, g.name).toBeGreaterThan(0);
   });
 
   it('continente maior e mais difícil de defender rende mais', () => {

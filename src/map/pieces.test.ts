@@ -29,7 +29,7 @@ describe.each(ready)('peças de $label', ({ map, id }) => {
   const pieces = applyPieces(map, set);
 
   it('mantém territórios, continentes, bônus e fronteiras', () => {
-    expect(pieces.territories.map((t) => [t.name, t.group, t.special])).toEqual(map.territories.map((t) => [t.name, t.group, t.special]));
+    expect(pieces.territories.map((t) => [t.name, t.group])).toEqual(map.territories.map((t) => [t.name, t.group]));
     expect(toGameMap(pieces)).toEqual(toGameMap(map));
   });
 

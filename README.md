@@ -15,9 +15,10 @@ Cada vez dura no máximo 3 minutos. A **bola da vez**, no canto inferior esquerd
 3. **Mover**: leva tropas entre territórios vizinhos seus. Cada tropa anda só um território por vez. No ataque não há esse limite.
 
 Os passos vêm sempre nessa ordem; o que não tiver nada a fazer é pulado.
-4. **Reforçar os dados**: ao encerrar, ou nos últimos 10 segundos, cada reforço novo aumenta um dado seu (d6 → d8 → d10 → d12).
 
-**Territórios especiais**: a medalha de espada reforça um dado de ataque; a de escudo, um de defesa. Você escolhe em qual território seu cada reforço entra, e pode somar vários no mesmo. A placa dourada mostra o dado. O reforço é permanente: só some se o território for conquistado, e aí quem ainda tiver o especial ganha outro. Cada especial mantém um reforço por jogador. Se o tempo acabar sem escolha, ele é colocado automaticamente.
+**Escudo e cerco**: o dado comum é o d6. Um território com 2 ou mais vizinhos do mesmo dono tem apoio e defende com d8. Se quem ataca também tem 2 ou mais territórios em volta, o apoio some. Na própria vez, o mapa mostra só os escudos que mudam a jogada.
+
+**Cartas**: quem conquista ao menos um território ganha, no fim da vez, uma carta sorteada (até 3 na mão, uma usada por vez). **Tropas** põe +3 num território; **Ataque** faz um território atacar com d8 naquela vez; **Fortaleza** faz um território defender com d8 até ser tomado, mesmo cercado. Quem não conquista nada recebe +2 tropas na vez seguinte.
 
 **Votação**: se faltarem 10 segundos e você ainda tiver tropas a posicionar, todos são avisados e cada adversário vota em até 4 territórios seus. Se o tempo acabar, as tropas que sobraram são divididas na proporção dos votos. Posicionar antes do fim cancela a votação.
 

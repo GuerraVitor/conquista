@@ -1,7 +1,8 @@
 // Bot heurístico. É determinístico (não sorteia nada): dado o mesmo estado,
 // escolhe sempre a mesma ação. O azar fica só nos dados do motor.
-import { applyAction, attackTargets, dieSides, fortifyTargets, movableFrom, territoriesOf, boostBlocker } from './engine';
-import type { Action, GameEvent, GameMap, GameState } from './types';
+import { applyAction, attackSides, attackTargets, cardBlocker, defenseSides, fortifyTargets, isSupported, movableFrom, territoriesOf } from './engine';
+import { RULES } from './rules';
+import type { Action, CardKind, GameEvent, GameMap, GameState } from './types';
 
 interface Ctx {
   s: GameState;
@@ -13,12 +14,15 @@ interface Ctx {
   gIdx: number[];
 }
 
-export function botAction(s: GameState, map: GameMap): Action {
+/** `useCards` falso: só as escolhas de tropas, para quando o jogo decide por uma pessoa. */
+export function botAction(s: GameState, map: GameMap, useCards = true): Action {
   const me = s.current;
   const ctx: Ctx = { s, map, me, mine: territoriesOf(s, me), interest: groupInterest(s, map, me), gIdx: groupIndex(map) };
 
   switch (s.phase) {
     case 'reinforce': {
+      const card = useCards ? bestCard(ctx) : null;
+      if (card) return card;
       return { type: 'place', territory: bestPlacement(ctx), count: s.reinforcements };
     }
     case 'attack':
@@ -27,8 +31,6 @@ export function botAction(s: GameState, map: GameMap): Action {
       return occupyChoice(ctx);
     case 'fortify':
       return bestFortify(ctx);
-    case 'boost':
-      return bestBoost(ctx);
     default:
       throw new Error(`bot não sabe jogar na fase ${s.phase}`);
   }
@@ -36,15 +38,15 @@ export function botAction(s: GameState, map: GameMap): Action {
 
 /**
  * O que falta decidir na vez, escolhido pelo melhor cenário de quem joga. Nunca ataca sozinho.
- * `until` = 'boost' para antes dos reforços de dado; 'end' vai até passar a vez.
+ * As cartas ficam guardadas: usar uma é sempre decisão da pessoa.
  */
-export function autoTurn(start: GameState, map: GameMap, until: 'boost' | 'end'): Action[] {
+export function autoTurn(start: GameState, map: GameMap): Action[] {
   const actions: Action[] = [];
   // Quem já moveu alguma tropa fez a sua escolha: o resto fica onde está.
   const moved = start.phase === 'fortify' && start.frozen.some((n) => n > 0);
   let s = start;
-  while (s.phase !== 'over' && s.current === start.current && !(until === 'boost' && s.phase === 'boost') && actions.length < 1000) {
-    const action: Action = s.phase === 'attack' ? { type: 'endAttack' } : s.phase === 'fortify' && moved ? { type: 'endTurn' } : botAction(s, map);
+  while (s.phase !== 'over' && s.current === start.current && actions.length < 1000) {
+    const action: Action = s.phase === 'attack' ? { type: 'endAttack' } : s.phase === 'fortify' && moved ? { type: 'endTurn' } : botAction(s, map, false);
     actions.push(action);
     s = applyAction(s, map, action).state;
   }
@@ -107,13 +109,13 @@ function groupIndex(map: GameMap): number[] {
 function attackScore(ctx: Ctx, s: GameState, from: number, to: number): number | null {
   const { map, me, interest, gIdx } = ctx;
   // Força "efetiva": dados maiores valem mais (d8 vale ~8/6 de um d6).
-  const atk = ((s.armies[from] - 1) * dieSides(s.atkLevel[from])) / 6;
-  const def = (s.armies[to] * dieSides(s.defLevel[to])) / 6;
+  const atk = ((s.armies[from] - 1) * attackSides(s, from)) / RULES.die;
+  const def = (s.armies[to] * defenseSides(s, map, to, me)) / RULES.die;
   if (s.armies[from] - 1 < 2 && s.armies[to] > 1) return null;
   if (atk < def + 1) return null;
   const obj = s.players[me].objective;
   const g = map.groups[gIdx[to]];
-  let score = (atk - def) * 0.5 + (interest.get(g?.id ?? '') ?? 0) * 3 + (map.special[to] ? 2.5 : 0);
+  let score = (atk - def) * 0.5 + (interest.get(g?.id ?? '') ?? 0) * 3;
   if (obj?.type === 'eliminate' && s.owner[to] === obj.target) score += 6;
   if (g) {
     // Completa um grupo.
@@ -148,23 +150,17 @@ function bestPlacement(ctx: Ctx): number {
 /** Pressão inimiga em volta de um território. */
 const pressure = ({ s, map, me }: Ctx, t: number) => map.adjacency[t].filter((n) => s.owner[n] !== me).reduce((a, n) => a + s.armies[n], 0);
 
-/** Ataque onde há mais tropas na frente; defesa no território valioso mais ameaçado. */
-function bestBoost(ctx: Ctx): Action {
+/** Uma carta por vez, a mais útil agora: ataque onde as tropas vão entrar, tropas no mesmo lugar, ou fortaleza na fronteira mais ameaçada. */
+function bestCard(ctx: Ctx): Action | null {
   const { s, map, me, mine, gIdx } = ctx;
-  const pick = (kind: 'atk' | 'def', score: (t: number) => number): Action | null => {
-    const open = mine.filter((t) => boostBlocker(s, t, kind) === null);
-    if (!open.length) return null;
-    const t = open.reduce((a, b) => (score(b) > score(a) ? b : a));
-    return { type: 'boost', territory: t, kind };
-  };
-  const front = (t: number) => (pressure(ctx, t) > 0 ? 0 : -1000);
-  return pick('atk', (t) => front(t) + s.armies[t])
-    ?? pick('def', (t) => {
-      const g = map.groups[gIdx[t]];
-      const valuable = (map.special[t] ? 1 : 0) + (g?.territories.every((x) => s.owner[x] === me) ? 2 : 0);
-      return front(t) + pressure(ctx, t) * (1 + valuable) - s.defLevel[t] * 3;
-    })
-    ?? { type: 'endTurn' };
+  const can = (card: CardKind, t: number) => cardBlocker(s, map, card, t) === null;
+  const main = bestPlacement(ctx);
+  if (can('attack', main)) return { type: 'card', card: 'attack', territory: main };
+  if (can('troops', main)) return { type: 'card', card: 'troops', territory: main };
+  const open = mine.filter((t) => pressure(ctx, t) > 0 && can('fort', t));
+  if (!open.length) return null;
+  const worth = (t: number) => pressure(ctx, t) + (map.groups[gIdx[t]]?.territories.every((x) => s.owner[x] === me) ? 8 : 0) - (isSupported(s, map, t) ? 4 : 0);
+  return { type: 'card', card: 'fort', territory: open.reduce((a, b) => (worth(b) > worth(a) ? b : a)) };
 }
 
 // ---- Fases ------------------------------------------------------------------

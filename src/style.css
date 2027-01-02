@@ -156,6 +156,23 @@ kbd { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 5px; backg
 /* Painel de batalha, ocupação e movimento */
 #panel { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; padding: 18px 16px calc(20px + var(--sab)); border-radius: 28px 28px 0 0; background: var(--night); }
 #panel.enter { animation: up 0.2s ease-out; }
+/* Cartas */
+.hand { display: grid; gap: 10px; margin: 10px 0 14px; }
+.hand button, #card-won { display: flex; align-items: center; gap: 14px; text-align: left; }
+.hand button { width: 100%; padding: 12px 14px; border-radius: 18px; background: var(--well); color: #fff; }
+.hand button:disabled { opacity: 0.55; }
+.card-art { display: grid; place-items: center; flex: none; width: 48px; height: 62px; border-radius: 10px; background: var(--gold); color: #4a3300; }
+.card-art .icon { width: 28px; height: 28px; }
+.card-text { display: block; line-height: 1.25; }
+.card-text b { display: block; font-size: calc(19px * var(--t)); font-weight: 800; }
+.card-text span { font-size: calc(16px * var(--t)); font-weight: 600; }
+.labeled.ready .round { background: var(--gold); color: #4a3300; }
+#card-won { position: fixed; z-index: 7; left: 50%; top: 38%; flex-wrap: wrap; width: min(300px, 84vw); padding: 16px 18px; border-radius: 22px; background: var(--night); color: #fff; box-shadow: 0 12px 40px #0009; pointer-events: none; animation: card-won 2.6s both; }
+#card-won[hidden] { display: none; }
+#card-won > small { width: 100%; color: var(--gold); font-size: 16px; font-weight: 700; }
+#card-won .card-text { flex: 1; }
+@keyframes card-won { 0% { opacity: 0; transform: translate(-50%, -30%) rotateY(90deg); } 14%, 84% { opacity: 1; transform: translate(-50%, -50%); } 100% { opacity: 0; transform: translate(-50%, 20%) scale(0.5); } }
+
 /* O que mudou enquanto os outros jogavam */
 #recap { position: fixed; z-index: 3; left: 0; right: 0; bottom: 0; padding: 16px 16px calc(20px + var(--sab)); border-radius: 28px 28px 0 0; background: var(--night); animation: up 0.2s ease-out; }
 #recap h2 { font-size: calc(23px * var(--t)); font-weight: 800; line-height: 1.1; }
@@ -210,9 +227,6 @@ kbd { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 5px; backg
 .effects { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin: 8px 0 0; padding: 0; list-style: none; }
 .effects li { display: flex; align-items: center; gap: 5px; padding: 4px 11px 4px 8px; border-radius: 12px; background: var(--gold); color: #4a3300; font-size: calc(15px * var(--t)); font-weight: 700; line-height: 1.15; }
 .effects .icon { width: 18px; height: 18px; }
-#banner .boost-count { display: flex; justify-content: center; gap: 8px; margin: 8px 0; }
-#banner .boost-count b { display: flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 14px; background: var(--gold); color: #4a3300; font-size: calc(19px * var(--t)); }
-#banner .boost-count .icon { width: 20px; height: 20px; }
 .versus .odds > .icon { display: block; width: 44px; height: 44px; color: #fff; }
 
 /* ---- Gavetas: jogadores, jogadas e objetivo ---- */
@@ -358,6 +372,8 @@ kbd { font: inherit; font-weight: 700; padding: 0 6px; border-radius: 5px; backg
   .playing #ball, .playing #status, .playing #caption, .playing #zoom, .playing #full, .playing #bonus-toggle, #help, #d-wait { display: none; }
   #frame { display: grid; }
   .labeled.dock-only { display: flex; }
+  .labeled.wide-only { display: none; }
+  .small-actions .labeled.ready .round { background: var(--gold); color: #4a3300; }
   #topbar { top: calc(8px + var(--sat)); left: calc(8px + var(--sal)); right: calc(8px + var(--sar)); gap: 10px; }
   #actions { left: 0; right: 0; bottom: 0; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 9px 12px; padding: 0 14px calc(12px + var(--sab)); background: var(--night); border-radius: 22px 22px 0 0; pointer-events: auto; }
   #dock { position: relative; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 56px; padding-top: 12px; }

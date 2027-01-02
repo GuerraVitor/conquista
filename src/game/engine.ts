@@ -3,7 +3,7 @@
 import { assignObjectives, objectiveMet } from './objectives';
 import { nextInt, rollDie, shuffle } from './rng';
 import { RULES } from './rules';
-import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState, type Player, type PlayerKind, type SpecialKind, type WinMode } from './types';
+import { IllegalAction, type Action, type GameEvent, type GameMap, type GameState, type CardKind, type Player, type PlayerKind, type WinMode } from './types';
 
 export interface PlayerSetup {
   name: string;
@@ -33,44 +33,43 @@ export function reinforcementsFor(s: GameState, map: GameMap, player: number): n
 
 /** Reforço no início da vez: na primeira rodada, quem joga antes recebe menos. */
 function turnReinforcements(s: GameState, map: GameMap, player: number): number {
-  const base = reinforcementsFor(s, map, player);
+  const base = reinforcementsFor(s, map, player) + (s.rested[player] ? RULES.restBonus : 0);
   if (s.round > 1) return base;
   const n = s.players.length;
   const [first, last] = RULES.firstRound;
   return Math.max(1, Math.round(base * (first + ((last - first) * ((player - s.firstPlayer + n) % n)) / (n - 1))));
 }
 
-/** Quantos especiais de cada tipo o jogador domina. */
-export function specialsOf(s: GameState, map: GameMap, player: number): Record<SpecialKind, number> {
-  const n = { atk: 0, def: 0 };
-  s.owner.forEach((o, t) => { const kind = map.special[t]; if (o === player && kind) n[kind]++; });
-  return n;
-}
+/** Vizinhos de `t` que são de `player`. */
+const neighborsOf = (s: GameState, map: GameMap, t: number, player: number) => map.adjacency[t].filter((n) => s.owner[n] === player).length;
 
-/** Especiais do jogador cujo reforço de dado ainda não está no mapa: recém-conquistados, ou que perderam o território reforçado. */
-function unplaced(s: GameState, map: GameMap, player: number): number[] {
-  return territoriesOf(s, player).filter((t) => map.special[t] && !s.placed.some((b) => b.special === t && b.player === player));
-}
+/** Território com vizinhos do mesmo dono em número suficiente para defender melhor. */
+export const isSupported = (s: GameState, map: GameMap, t: number) => neighborsOf(s, map, t, s.owner[t]) >= RULES.supportNeighbors;
 
-/** Quantos reforços de dado o jogador tem a colocar no fim da vez. */
-export function pendingBoosts(s: GameState, map: GameMap, player: number): Record<SpecialKind, number> {
-  const n = { atk: 0, def: 0 };
-  for (const t of unplaced(s, map, player)) n[map.special[t]!]++;
-  return n;
-}
+/** `attacker` tem territórios em volta de `t` em número suficiente para tirar o apoio. */
+export const isSieged = (s: GameState, map: GameMap, t: number, attacker: number) => attacker !== s.owner[t] && neighborsOf(s, map, t, attacker) >= RULES.siegeNeighbors;
 
-const levelsOf = (s: GameState, kind: SpecialKind) => (kind === 'atk' ? s.atkLevel : s.defLevel);
+/** Faces do dado de quem ataca a partir de `from`. */
+export const attackSides = (s: GameState, from: number) => (s.charged === from ? RULES.bigDie : RULES.die);
 
-/** Motivo pelo qual o reforço de dado não pode ir para esse território, ou null se pode. */
-export function boostBlocker(s: GameState, territory: number, kind: SpecialKind): string | null {
-  if (s.phase !== 'boost') return 'os dados são reforçados no fim da vez';
+/** Faces do dado de defesa de `t` contra `attacker`. O próprio dono pergunta como se ninguém cercasse. */
+export const defenseSides = (s: GameState, map: GameMap, t: number, attacker: number) =>
+  (s.forts[t] || (isSupported(s, map, t) && !isSieged(s, map, t, attacker)) ? RULES.bigDie : RULES.die);
+
+export const CARDS: CardKind[] = ['troops', 'attack', 'fort'];
+
+/** Quem joga pode usar uma carta agora, ou por que não. */
+export function cardBlocker(s: GameState, map: GameMap, card: CardKind, territory: number | null = null): string | null {
+  if (!s.cards[s.current].includes(card)) return 'você não tem essa carta';
+  if (s.cardPlayed) return 'é uma carta por vez';
+  if (s.phase === 'occupy' || s.phase === 'over') return 'termine a conquista antes de usar a carta';
+  if (card === 'attack' && s.phase === 'fortify') return 'a carta de ataque só vale antes de mover as tropas';
+  if (territory === null) return null;
   if (s.owner[territory] !== s.current) return 'escolha um território seu';
-  if (s.boosts[kind] === 0) return kind === 'atk' ? 'não há mais reforço de ataque' : 'não há mais reforço de defesa';
-  if (levelsOf(s, kind)[territory] >= RULES.dieSides.length - 1) return 'esse dado já está no máximo (d12)';
+  if (card === 'fort' && s.forts[territory]) return 'esse território já tem fortaleza';
+  if (card === 'attack' && !map.adjacency[territory].some((n) => s.owner[n] !== s.current)) return 'escolha um território que faz fronteira com um inimigo';
   return null;
 }
-
-export const dieSides = (level: number) => RULES.dieSides[Math.min(level, RULES.dieSides.length - 1)];
 
 /** Territórios inimigos que `from` pode atacar agora. */
 export function attackTargets(s: GameState, map: GameMap, from: number): number[] {
@@ -110,29 +109,30 @@ export function newGame(map: GameMap, setups: PlayerSetup[], seed: number, optio
   const first = nextInt(holder, players.length);
   if (winMode === 'objective') assignObjectives(holder, map, players);
 
-  // Distribui um a um: primeiro os especiais, para ninguém começar com muitos a
-  // mais, depois o resto. Começa pelo último a jogar, para que as sobras fiquem
+  // Distribui um a um, começando pelo último a jogar, para que as sobras fiquem
   // com quem joga depois. Se alguém já sair com um grupo inteiro, embaralha de novo.
   const all = Array.from({ length: n }, (_, i) => i);
   const owner = new Array<number>(n).fill(-1);
   for (let attempt = 0; attempt < 50; attempt++) {
-    const order = [...shuffle(holder, all.filter((t) => map.special[t])), ...shuffle(holder, all.filter((t) => !map.special[t]))];
-    order.forEach((t, i) => {
+    shuffle(holder, all).forEach((t, i) => {
       owner[t] = (first - 1 - (i % players.length) + players.length * 2) % players.length;
     });
     if (!map.groups.some((g) => g.territories.every((t) => owner[t] === owner[g.territories[0]]))) break;
   }
 
   const s: GameState = {
-    version: 4,
+    version: 5,
     seed,
     winMode,
     rng: holder.rng,
     players,
     owner,
     armies: new Array(n).fill(RULES.startArmies),
-    atkLevel: new Array(n).fill(0),
-    defLevel: new Array(n).fill(0),
+    cards: players.map(() => []),
+    cardPlayed: false,
+    charged: null,
+    forts: new Array(n).fill(false),
+    rested: players.map(() => false),
     round: 1,
     firstPlayer: first,
     current: first,
@@ -140,8 +140,6 @@ export function newGame(map: GameMap, setups: PlayerSetup[], seed: number, optio
     reinforcements: 0,
     conquests: 0,
     occupy: null,
-    placed: [],
-    boosts: { atk: 0, def: 0 },
     frozen: new Array(n).fill(0),
     winner: null,
   };
@@ -180,7 +178,14 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
   const adjacent = (a: number, b: number) => map.adjacency[a].includes(b);
 
   const passTurn = () => {
-    s.boosts = { atk: 0, def: 0 };
+    s.rested[me] = s.conquests === 0;
+    if (s.conquests > 0) {
+      const card = s.cards[me].length < RULES.maxCards ? CARDS[nextInt(s, CARDS.length)] : null;
+      if (card) s.cards[me].push(card);
+      events.push({ type: 'cardDrawn', player: me, card });
+    }
+    s.cardPlayed = false;
+    s.charged = null;
     let next = me;
     do {
       next = (next + 1) % s.players.length;
@@ -192,12 +197,6 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
     s.frozen.fill(0);
     s.reinforcements = turnReinforcements(s, map, next);
     events.push({ type: 'turnStarted', player: next, round: s.round, reinforcements: s.reinforcements });
-  };
-  /** Depois de atacar e mover: abre o reforço de dados só se houver algum a colocar. */
-  const finishMoves = () => {
-    s.boosts = pendingBoosts(s, map, me);
-    if (s.boosts.atk + s.boosts.def > 0) s.phase = 'boost';
-    else passTurn();
   };
 
   switch (action.type) {
@@ -223,8 +222,8 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
       if (s.armies[from] < 2) throw new IllegalAction('precisa de ao menos 2 exércitos para atacar');
 
       const defender = s.owner[to];
-      const atkSides = dieSides(s.atkLevel[from]);
-      const defSides = dieSides(s.defLevel[to]);
+      const atkSides = attackSides(s, from);
+      const defSides = defenseSides(s, map, to, me);
       const nAtk = Math.min(RULES.maxAttackDice, s.armies[from] - 1);
       const nDef = Math.min(RULES.maxDefenseDice, s.armies[to]);
       const atkDice = Array.from({ length: nAtk }, () => rollDie(s, atkSides)).sort((a, b) => b - a);
@@ -237,9 +236,7 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
       if (s.armies[to] === 0) {
         s.owner[to] = me;
         s.conquests++;
-        // O reforço de dado some na conquista; quem o colocou e ainda tem o especial ganha outro.
-        s.atkLevel[to] = s.defLevel[to] = 0;
-        s.placed = s.placed.filter((b) => b.territory !== to);
+        s.forts[to] = false;
         events.push({ type: 'conquered', player: me, territory: to, from });
 
         if (territoriesOf(s, defender).length === 0) {
@@ -283,9 +280,9 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
 
     case 'endAttack': {
       needPhase('attack');
-      // Ordem da vez: distribuir, atacar, mover, reforçar os dados. Passo sem nada a fazer é pulado.
+      // Ordem da vez: distribuir, atacar, mover. Passo sem nada a fazer é pulado.
       if (canFortify(s, map)) s.phase = 'fortify';
-      else finishMoves();
+      else passTurn();
       break;
     }
 
@@ -305,23 +302,22 @@ export function applyAction(prev: GameState, map: GameMap, action: Action): Resu
     }
 
     case 'endTurn': {
-      needPhase('attack', 'fortify', 'boost');
-      if (s.phase === 'boost') passTurn();
-      else finishMoves();
+      needPhase('attack', 'fortify');
+      passTurn();
       break;
     }
 
-    case 'boost': {
-      const { territory, kind } = action;
-      if (territory < 0 || territory >= map.territoryCount) throw new IllegalAction('território inválido');
-      if (kind !== 'atk' && kind !== 'def') throw new IllegalAction('tipo de reforço inválido');
-      const blocker = boostBlocker(s, territory, kind);
+    case 'card': {
+      const { card, territory } = action;
+      if (!Number.isInteger(territory) || territory < 0 || territory >= map.territoryCount) throw new IllegalAction('território inválido');
+      const blocker = cardBlocker(s, map, card, territory);
       if (blocker) throw new IllegalAction(blocker);
-      const levels = levelsOf(s, kind);
-      levels[territory]++;
-      s.placed.push({ special: unplaced(s, map, me).find((t) => map.special[t] === kind)!, player: me, territory });
-      s.boosts[kind]--;
-      events.push({ type: 'boosted', player: me, territory, kind, level: levels[territory] });
+      s.cards[me].splice(s.cards[me].indexOf(card), 1);
+      s.cardPlayed = true;
+      if (card === 'troops') s.armies[territory] += RULES.cardTroops;
+      if (card === 'attack') s.charged = territory;
+      if (card === 'fort') s.forts[territory] = true;
+      events.push({ type: 'cardPlayed', player: me, card, territory });
       break;
     }
 

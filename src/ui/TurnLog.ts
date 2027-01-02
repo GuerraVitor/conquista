@@ -1,8 +1,8 @@
 // Registro de jogadas: um resumo por turno (reforços, ataques, conquistas,
 // reforços de dado e remanejamentos), mostrado na gaveta "Jogadas".
-import { dieSides } from '../game/engine';
-import type { Action, GameEvent, GameState, SpecialKind } from '../game/types';
+import type { Action, GameEvent, GameState, CardKind } from '../game/types';
 import type { MapData } from '../map/types';
+import { CARD_INFO } from './cards';
 import { esc, hex, plural } from './dom';
 import { icon, type IconName } from './icons';
 import { symbolSvg } from './symbols';
@@ -30,7 +30,9 @@ interface TurnSummary {
   reinforcements: number | null;
   placed: Map<number, number>;
   attacks: AttackLine[];
-  boosts: { territory: number; kind: SpecialKind; level: number }[];
+  card: { kind: CardKind; territory: number } | null;
+  /** Conquistou e ganhou uma carta no fim da vez. */
+  drew: boolean;
   moves: { from: number; to: number; count: number }[];
   eliminated: number[];
   won: 'objective' | 'domination' | null;
@@ -50,7 +52,7 @@ export class TurnLog {
   }
 
   private newTurn(round: number, player: number, reinforcements: number | null) {
-    this.turns.push({ round, player, reinforcements, placed: new Map(), attacks: [], boosts: [], moves: [], eliminated: [], won: null, timedOut: null });
+    this.turns.push({ round, player, reinforcements, placed: new Map(), attacks: [], card: null, drew: false, moves: [], eliminated: [], won: null, timedOut: null });
     if (this.turns.length > MAX_TURNS) this.turns.shift();
   }
 
@@ -105,8 +107,11 @@ export class TurnLog {
             cur.moves.push({ from: e.from, to: e.to, count: e.count });
           }
           break;
-        case 'boosted':
-          cur.boosts.push({ territory: e.territory, kind: e.kind, level: e.level });
+        case 'cardPlayed':
+          cur.card = { kind: e.card, territory: e.territory };
+          break;
+        case 'cardDrawn':
+          cur.drew = e.card !== null;
           break;
         case 'eliminated':
           cur.eliminated.push(e.player);
@@ -134,6 +139,7 @@ export class TurnLog {
       const where = top.slice(0, 3).map(([id, n]) => `${tn(id)} +${n}`).join(', ') + (top.length > 3 ? ` e mais ${plural(top.length - 3, 'território', 'territórios')}` : '');
       rows.push(row('plus', `Reforço <b>+${t.reinforcements ?? [...t.placed.values()].reduce((a, b) => a + b, 0)}</b>`, where));
     }
+    if (t.card) rows.push(row(CARD_INFO[t.card.kind].icon, `Carta <b>${CARD_INFO[t.card.kind].name}</b> em ${tn(t.card.territory)}`, ''));
     for (const a of t.attacks) {
       const result = a.conquered
         ? `<span class="res win">conquistou${a.moved ? `, moveu ${a.moved}` : ''}</span>`
@@ -144,14 +150,12 @@ export class TurnLog {
           <small>${a.battles > 1 ? `${a.battles} rolagens, ` : ''}perdas: ataque ${a.atkLoss}, defesa ${a.defLoss}</small></div>
       </div></div>`);
     }
-    for (const b of t.boosts) {
-      rows.push(row(b.kind === 'atk' ? 'swords' : 'shield', `${b.kind === 'atk' ? 'Ataque' : 'Defesa'} <b>d${dieSides(b.level)}</b> em ${tn(b.territory)}`, ''));
-    }
     if (t.moves.length) {
       const total = t.moves.reduce((a, m) => a + m.count, 0);
       const detail = t.moves.slice(0, 3).map((m) => `${tn(m.from)} → ${tn(m.to)} ${m.count}`).join(', ') + (t.moves.length > 3 ? '…' : '');
       rows.push(row('move', `Moveu <b>${plural(total, 'tropa', 'tropas')}</b>`, detail));
     }
+    if (t.drew) rows.push(row('cards', 'Ganhou <b>uma carta</b>', ''));
     if (t.timedOut) rows.push(row('clock', '<b>Tempo esgotado</b>', t.timedOut.voted ? `os adversários posicionaram ${plural(t.timedOut.voted, 'tropa', 'tropas')} por votação` : ''));
     for (const e of t.eliminated) rows.push(row('skull', `Eliminou ${pn(e)}`, ''));
     if (t.won) rows.push(row('trophy', `<b>Venceu</b> ${t.won === 'objective' ? 'cumprindo o objetivo' : 'conquistando todos os territórios'}`, ''));

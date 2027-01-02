@@ -1,7 +1,5 @@
 // Mapa jogável, gerado no navegador por src/map/generate.ts a partir do atlas.
 
-import type { SpecialKind } from '../game/types';
-
 export interface Poly {
   /** Anel externo, coordenadas achatadas [x0, y0, x1, y1, ...] em pixels do mapa. */
   outer: number[];
@@ -17,8 +15,6 @@ export interface Territory {
   areaKm2: number;
   label: [number, number];
   polys: Poly[];
-  /** Território especial: reforça um dado de ataque ou de defesa do dono. */
-  special: SpecialKind | null;
 }
 
 export interface Link {

@@ -9,7 +9,6 @@ import { Application, CanvasTextMetrics, Container, Graphics, Text, TextStyle } 
 import { SYMBOL_DROP, SYMBOLS } from '../ui/symbols';
 import { Globe, GLOBE_SEA, mix } from './Globe';
 import { pointInRing, ringArea, roundedCorners } from './pieces';
-import type { SpecialKind } from '../game/types';
 import type { Link, MapData, Poly, Territory } from './types';
 
 const SEA = 0x12283f;
@@ -23,13 +22,14 @@ const GROUP_COLORS = [0xf5c518, 0x43b047, 0x3f78e0, 0xf07832, 0x9a55e0, 0x12b5a6
 /** Cor do continente no modo de bônus, a mesma no mapa e na legenda. */
 export const groupColor = (map: MapData, id: string) => GROUP_COLORS[Math.max(0, map.groups.findIndex((g) => g.id === id)) % GROUP_COLORS.length];
 /** Espada e escudo num quadrado de -1 a 1. */
-const GLYPHS: Record<SpecialKind, number[][]> = {
+type GlyphKind = 'atk' | 'def';
+const GLYPHS: Record<GlyphKind, number[][]> = {
   // Na diagonal: em pé, pequena, a espada pareceria um ponto de exclamação.
   atk: [[0, -1.2, 0.22, -0.9, 0.22, 0.24, -0.22, 0.24, -0.22, -0.9], [-0.66, 0.22, 0.66, 0.22, 0.66, 0.52, -0.66, 0.52], [-0.17, 0.5, 0.17, 0.5, 0.17, 1.1, -0.17, 1.1]]
     .map((p) => p.map((_, i) => (i % 2 ? p[i - 1] + p[i] : p[i] - p[i + 1]) * Math.SQRT1_2)),
   def: [[0, -0.95, 0.8, -0.66, 0.8, 0.1, 0.5, 0.62, 0, 1, -0.5, 0.62, -0.8, 0.1, -0.8, -0.66]],
 };
-const glyph = (g: Graphics, kind: SpecialKind, x: number, y: number, size: number, color: number) => {
+const glyph = (g: Graphics, kind: GlyphKind, x: number, y: number, size: number, color: number) => {
   for (const p of GLYPHS[kind]) g.poly(p.map((v, i) => v * size + (i % 2 ? y : x))).fill(color);
 };
 const NEUTRAL = 0x5d7a94;
@@ -94,15 +94,18 @@ export interface GroupBonus {
   bonus: number;
 }
 
+/** Por que um território defende com o dado maior. */
+export type Shield = 'support' | 'fort' | null;
+
 interface Badge {
   root: Container;
   symbol: Graphics;
   count: Text;
-  /** Medalha de espada ou escudo, só em territórios especiais. */
-  medal: Container | null;
-  /** Placa com os dados reforçados (espada d8, escudo d10). */
+  /** Escudo de quem defende com o dado maior. */
+  medal: Graphics;
+  shield: Shield;
+  /** Placa da carta de ataque. */
   dice: Container;
-  diceKey: string;
   /** Etiqueta ao lado do número (votos, chance, tropas que se movem). */
   tag: Container;
   tagPlate: Graphics;
@@ -163,7 +166,7 @@ export class MapView {
   private badgeLayer = new Container();
   private nameLayer = new Container();
   private overlayLabelLayer = new Container();
-  /** Contornos ligados com os bônus: um por continente e um por território especial. */
+  /** Contornos ligados com os bônus: um por continente. */
   private halo = new Graphics();
   private mineG = new Graphics();
   private mine = -1;
@@ -486,29 +489,35 @@ export class MapView {
     this.requestRender();
   }
 
-  /** Mostra os dados reforçados de um território (6 = dado comum). */
-  setDice(id: number, atkSides: number, defSides: number) {
+  /** Escudo de quem defende com o dado maior: claro pelo apoio, dourado na fortaleza. */
+  setShield(id: number, kind: Shield) {
     const b = this.badges[id];
-    const key = `${atkSides}/${defSides}`;
-    if (b.diceKey === key) return;
-    b.diceKey = key;
-    for (const c of b.dice.removeChildren()) c.destroy();
-    const items = ([['atk', atkSides], ['def', defSides]] as const).filter(([, sides]) => sides > 6);
-    b.dice.visible = items.length > 0;
-    if (items.length) {
-      const plate = new Graphics();
-      const texts = items.map(([, sides]) => this.text(`d${sides}`, 15, '800', GOLD_INK));
-      const width = texts.reduce((a, t) => a + t.width + 17, 7);
-      plate.roundRect(-width / 2, 0, width, 19, 7).fill(GOLD).stroke({ width: 2, color: NIGHT });
-      let x = -width / 2 + 10;
-      texts.forEach((t, i) => {
-        glyph(plate, items[i][0], x, 9.5, 6.5, GOLD_INK);
-        t.anchor.set(0, 0.5);
-        t.position.set(x + 7, 9.5);
-        x += t.width + 17;
-      });
-      b.dice.addChild(plate, ...texts);
+    if (b.shield === kind) return;
+    b.shield = kind;
+    b.medal.visible = kind !== null;
+    b.medal.clear();
+    if (kind) {
+      b.medal.circle(0, 0, 13).fill(kind === 'fort' ? GOLD : 0xffffff).stroke({ width: 2, color: NIGHT });
+      glyph(b.medal, 'def', 0, 0, 8.6, kind === 'fort' ? GOLD_INK : NIGHT);
     }
+    this.queueLayout();
+  }
+
+  /** Placa do território que ataca com o dado maior nesta vez (null = nenhum). */
+  setCharged(id: number | null, sides: number) {
+    this.badges.forEach((b, t) => {
+      const on = t === id;
+      if (b.dice.visible === on) return;
+      b.dice.visible = on;
+      for (const c of b.dice.removeChildren()) c.destroy();
+      if (!on) return;
+      const text = this.text(`d${sides}`, 15, '800', GOLD_INK), width = text.width + 24, plate = new Graphics();
+      plate.roundRect(-width / 2, 0, width, 19, 7).fill(GOLD).stroke({ width: 2, color: NIGHT });
+      glyph(plate, 'atk', -width / 2 + 10, 9.5, 6.5, GOLD_INK);
+      text.anchor.set(0, 0.5);
+      text.position.set(-width / 2 + 17, 9.5);
+      b.dice.addChild(plate, text);
+    });
     this.queueLayout();
   }
 
@@ -561,7 +570,8 @@ export class MapView {
     };
     for (const id of targets) if (id !== target) outline(id, 1.6, 0.75);
     if (target != null) outline(target, 3, 1);
-    outline(selected, 3, 1);
+    // -1: escolhe só entre os alvos, sem origem (usar uma carta).
+    if (selected >= 0) outline(selected, 3, 1);
     if (target != null) this.drawArrow(g, selected, target);
   }
 
@@ -788,15 +798,10 @@ export class MapView {
     dice.visible = false;
     root.addChild(symbol, count, dice);
 
-    let medal: Container | null = null;
-    if (t.special) {
-      medal = new Container();
-      const disc = new Graphics().circle(0, 0, 13).fill(GOLD).stroke({ width: 2, color: NIGHT });
-      glyph(disc, t.special, 0, 0, 8.6, GOLD_INK);
-      medal.addChild(disc);
-      medal.position.set(R0 * 1.25, -R0);
-      root.addChild(medal);
-    }
+    const medal = new Graphics();
+    medal.position.set(R0 * 1.25, -R0);
+    medal.visible = false;
+    root.addChild(medal);
     const ballot = new Container(), tagPlate = new Graphics();
     const votes = this.text('', 17, '800', NIGHT);
     votes.anchor.set(0.5);
@@ -806,7 +811,7 @@ export class MapView {
     root.addChild(ballot);
     this.badgeLayer.addChild(root);
     const room = this.map!.pieces ? this.map!.pieces.radius[t.id] * 0.8 : this.sides[t.id] * 0.24;
-    const badge: Badge = { root, symbol, count, medal, dice, diceKey: '6/6', tag: ballot, tagPlate, tagText: '', votes, color: NEUTRAL, shape: 0, size: Math.min(room, this.unit * 1.15), px: R0, pop: 1, grow: 1 };
+    const badge: Badge = { root, symbol, count, medal, shield: null, dice, tag: ballot, tagPlate, tagText: '', votes, color: NEUTRAL, shape: 0, size: Math.min(room, this.unit * 1.15), px: R0, pop: 1, grow: 1 };
     this.badges[t.id] = badge;
     this.drawSymbol(badge);
 
@@ -884,7 +889,7 @@ export class MapView {
     this.badges.forEach((b, i) => {
       const k = b.px / R0, [x, y] = pos[i];
       if (b.dice.visible) obstacles.push(box(x, y + (R0 * 0.95 + 10) * k, 62 * k, 20 * k));
-      if (b.medal) obstacles.push(box(x + b.medal.x * k, y + b.medal.y * k, 28 * k, 28 * k));
+      if (b.medal.visible) obstacles.push(box(x + b.medal.x * k, y + b.medal.y * k, 28 * k, 28 * k));
     });
     if (this.overlayOn) {
       for (const l of this.overlayLabels) {

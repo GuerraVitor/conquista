@@ -31,12 +31,11 @@ describe('prévia de uma conquista', () => {
     expect(conquestEffects(s, map, g.territories[0]).breaks).toBeNull();
   });
 
-  it('avisa do reforço de dado, menos se o anterior daquela medalha ainda vale', () => {
-    const s = start(), t = map.special.findIndex((k) => k === 'atk');
-    s.owner[t] = 1;
-    expect(conquestEffects(s, map, t).boost).toBe('atk');
-    s.placed.push({ special: t, player: 0, territory: 0 } as GameState['placed'][number]);
-    expect(conquestEffects(s, map, t).boost).toBeNull();
+  it('avisa da carta só na primeira conquista da vez, e com espaço na mão', () => {
+    const s = start();
+    expect(conquestEffects(s, map, 0).card).toBe(true);
+    expect(conquestEffects({ ...s, conquests: 1 }, map, 0).card).toBe(false);
+    expect(conquestEffects({ ...s, cards: [['fort', 'fort', 'troops'], [], []] }, map, 0).card).toBe(false);
   });
 
   it('avisa que elimina o dono do último território', () => {

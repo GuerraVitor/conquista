@@ -45,7 +45,6 @@ const SIZE_TARGETS: Record<MapSize, number> = { small: 24, medium: 48, large: 72
 const MICRO_KM2 = 3000; // países menores que isso são absorvidos por um vizinho
 const ISOLATED_DROP_KM2 = 50000; // ilhas isoladas menores que isso somem
 const SEA_ROUTE_KM = 500;
-const SPECIAL_SHARE = 0.25;
 
 // ---- Seleção -----------------------------------------------------------------
 
@@ -531,7 +530,6 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
       areaKm2: Math.round(c.area),
       label: labelPoint(largestPoly),
       polys,
-      special: null,
     });
     weights.push(c.units.reduce((s, u) => s + U[u].weight, 0));
     // Guarda o estado de referência para nomes repetidos.
@@ -690,16 +688,6 @@ export function generateMap(atlas: Atlas, config: MapConfig): MapData {
       Math.hypot(territories[b].label[0] - cx, territories[b].label[1] - cy) < Math.hypot(territories[a].label[0] - cx, territories[a].label[1] - cy) ? b : a);
     g.label = territories[host].label;
   }
-
-  // ---- Territórios especiais -------------------------------------------------
-  const specials: number[] = [];
-  for (const g of groups) {
-    const want = Math.max(1, Math.round(g.territories.length * SPECIAL_SHARE));
-    specials.push(...g.territories.slice().sort((a, b) => weights[b] - weights[a] || a - b).slice(0, want));
-  }
-  specials.sort((a, b) => weights[b] - weights[a] || a - b);
-  specials.forEach((t, i) => { territories[t].special = i % 2 ? 'def' : 'atk'; });
-  if (board) for (const t of territories) t.special = BOARD.find((b) => b.name === t.name)!.special ?? null;
 
   if (board) {
     // Aproxima os continentes. Fronteiras por terra ficam sempre no mesmo bloco ou bem perto.

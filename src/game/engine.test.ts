@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyAction, attackTargets, boostBlocker, fortifyTargets, movableFrom, newGame, reinforcementsFor, resolveCombat, territoriesOf, type PlayerSetup } from './engine';
+import { applyAction, attackTargets, cardBlocker, CARDS, fortifyTargets, movableFrom, newGame, reinforcementsFor, resolveCombat, territoriesOf, type PlayerSetup } from './engine';
 import { nextInt, type RngHolder } from './rng';
 import { RULES } from './rules';
 import { IllegalAction, type Action, type GameMap, type GameState } from './types';
@@ -9,7 +9,6 @@ import { testMap } from '../test/maps';
 const line: GameMap = {
   territoryCount: 4,
   adjacency: [[1], [0, 2], [1, 3], [2]],
-  special: [null, null, null, null],
   groups: [
     { id: 'A', name: 'A', territories: [0, 1], bonus: 2 },
     { id: 'B', name: 'B', territories: [2, 3], bonus: 3 },
@@ -28,7 +27,7 @@ function fixture(owner: number[], armies: number[], patch: Partial<GameState> = 
 
 describe('newGame', () => {
   it('distribui todos os territórios de forma equilibrada', () => {
-    const map = { ...line, territoryCount: 10, adjacency: Array.from({ length: 10 }, () => []), special: new Array(10).fill(null) };
+    const map = { ...line, territoryCount: 10, adjacency: Array.from({ length: 10 }, () => []) };
     const three = [...two, { name: 'Caio', color: 3, kind: 'human' as const }];
     const { state } = newGame(map, three, 42);
     const counts = [0, 1, 2].map((p) => territoriesOf(state, p).length);
@@ -156,6 +155,8 @@ const world = testMap();
 function randomAction(s: GameState, map: GameMap, r: RngHolder): Action {
   const mine = territoriesOf(s, s.current);
   const pick = <T,>(xs: T[]) => xs[nextInt(r, xs.length)];
+  const cards = CARDS.flatMap((card) => mine.filter((territory) => cardBlocker(s, map, card, territory) === null).map((territory) => ({ type: 'card' as const, card, territory })));
+  if (cards.length && nextInt(r, 4) === 0) return pick(cards);
   switch (s.phase) {
     case 'reinforce':
       return { type: 'place', territory: pick(mine), count: 1 + nextInt(r, s.reinforcements) };
@@ -173,11 +174,6 @@ function randomAction(s: GameState, map: GameMap, r: RngHolder): Action {
       const o = pick(options);
       return { type: 'fortify', from: o.f, to: o.t, count: movableFrom(s, o.f) };
     }
-    case 'boost': {
-      const kind = s.boosts.atk ? 'atk' : 'def';
-      const t = mine.find((x) => boostBlocker(s, x, kind) === null);
-      return t === undefined || nextInt(r, 4) === 0 ? { type: 'endTurn' } : { type: 'boost', territory: t, kind };
-    }
     default:
       throw new Error('fase inesperada');
   }
@@ -194,6 +190,7 @@ describe('simulação no mapa-múndi', () => {
         // Só o território recém-conquistado, aguardando ocupação, pode ficar vazio.
         expect(s.armies.every((a, t) => a >= 1 || (s.phase === 'occupy' && s.occupy!.to === t))).toBe(true);
         expect(s.owner.every((o) => o >= 0 && o < players.length)).toBe(true);
+        expect(s.cards.every((c) => c.length <= RULES.maxCards)).toBe(true);
         for (const p of s.players) expect(p.alive).toBe(territoriesOf(s, p.id).length > 0);
         expect(s.players[s.current].alive).toBe(true);
       }
